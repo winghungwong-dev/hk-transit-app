@@ -1,0 +1,1190 @@
+import { MTR_LINES, MTR_LINE_MAP, MTR_STATIONS, getStationName, getStationEn } from './mtr-data.js';
+import {
+  loadAllBusRoutes,
+  fetchRouteStops,
+  fetchBusEta,
+  fetchMtrSchedule,
+} from './api.js';
+import {
+  getBookmarks,
+  makeBookmarkId,
+  isBookmarked,
+  toggleBookmark,
+  removeBookmark,
+  moveBookmark,
+  updateBookmarkNote,
+  exportBookmarksJson,
+  importBookmarksJson,
+  getSavedTheme,
+  saveTheme,
+} from './storage.js';
+
+// App State
+const state = {
+  activeTab: 'bookmarks', // 'bookmarks' | 'bus' | 'mtr'
+  routes: [],
+  routesLoaded: false,
+  busOperator: 'ALL',
+  busQuery: '',
+  busVisibleCount: 60,
+  selectedRoute: null,
+  selectedRouteStops: [],
+  expandedStops: new Set(), // stop keys expanded inside route detail
+  stopEtaCache: new Map(), // key -> { loading, error, data }
+  nearestStopId: null,
+  nearestDistMap: new Map(),
+
+  mtrLineFilter: 'ALL',
+  mtrQuery: '',
+  selectedMtr: null, // { line, sta }
+  mtrSchedule: null,
+
+  bookmarkEtaMap: new Map(), // bookmarkId -> { loading, error, data }
+  countdown: 30,
+};
+
+// DOM References
+const els = {
+  statusSubtitle: document.getElementById('status-subtitle'),
+  btnRefresh: document.getElementById('btn-refresh'),
+  refreshCountdown: document.getElementById('refresh-countdown'),
+  btnTheme: document.getElementById('btn-theme'),
+  themeColorMeta: document.getElementById('theme-color-meta'),
+
+  navItems: document.querySelectorAll('.nav-item'),
+  bookmarksBadge: document.getElementById('bookmarks-count-badge'),
+
+  views: {
+    bookmarks: document.getElementById('view-bookmarks'),
+    bus: document.getElementById('view-bus'),
+    mtr: document.getElementById('view-mtr'),
+  },
+
+  bookmarksList: document.getElementById('bookmarks-list'),
+  bookmarksUpdated: document.getElementById('bookmarks-updated'),
+  btnBackup: document.getElementById('btn-backup'),
+
+  busSearchInput: document.getElementById('bus-search-input'),
+  busSearchClear: document.getElementById('bus-search-clear'),
+  busOperatorFilters: document.getElementById('bus-operator-filters'),
+  busLoadingBanner: document.getElementById('bus-loading-banner'),
+  busRouteList: document.getElementById('bus-route-list'),
+  busDetailPanel: document.getElementById('bus-detail-panel'),
+  busDetailMeta: document.getElementById('bus-detail-meta'),
+  busStopsList: document.getElementById('bus-stops-list'),
+  btnBusBack: document.getElementById('btn-bus-back'),
+  btnSwapDir: document.getElementById('btn-swap-dir'),
+  btnNearestStop: document.getElementById('btn-nearest-stop'),
+
+  mtrSearchInput: document.getElementById('mtr-search-input'),
+  mtrSearchClear: document.getElementById('mtr-search-clear'),
+  mtrLinePills: document.getElementById('mtr-line-pills'),
+  mtrStationList: document.getElementById('mtr-station-list'),
+  mtrDetailPanel: document.getElementById('mtr-detail-panel'),
+  mtrDetailMeta: document.getElementById('mtr-detail-meta'),
+  mtrScheduleContent: document.getElementById('mtr-schedule-content'),
+  btnMtrBack: document.getElementById('btn-mtr-back'),
+  btnMtrBookmark: document.getElementById('btn-mtr-bookmark'),
+
+  backupModal: document.getElementById('backup-modal'),
+  backupTextarea: document.getElementById('backup-textarea'),
+  btnCloseModal: document.getElementById('btn-close-modal'),
+  btnCopyBackup: document.getElementById('btn-copy-backup'),
+  btnImportBackup: document.getElementById('btn-import-backup'),
+  toast: document.getElementById('toast'),
+};
+
+// Utilities
+function esc(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+let toastTimer = null;
+function showToast(msg) {
+  els.toast.textContent = msg;
+  els.toast.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => els.toast.classList.add('hidden'), 2400);
+}
+
+function formatMinText(min) {
+  if (min == null) return '未有班次';
+  if (min <= 0) return '即將到達';
+  return `${min} 分鐘`;
+}
+
+function minClass(min) {
+  if (min == null) return '';
+  if (min <= 1) return 'imminent';
+  if (min <= 5) return 'soon';
+  return '';
+}
+
+function formatTimeNow() {
+  const now = new Date();
+  return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+}
+
+function haversineMeters(lat1, lng1, lat2, lng2) {
+  const R = 6371000;
+  const toRad = (d) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+// Theme
+function initTheme() {
+  const saved = getSavedTheme();
+  const prefersLight = window.matchMedia?.('(prefers-color-scheme: light)').matches;
+  applyTheme(saved || (prefersLight ? 'light' : 'dark'));
+}
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  els.themeColorMeta.setAttribute('content', theme === 'light' ? '#f1f5f9' : '#0b1120');
+  saveTheme(theme);
+}
+
+// Navigation
+function switchTab(tab) {
+  state.activeTab = tab;
+  for (const [k, el] of Object.entries(els.views)) {
+    el.classList.toggle('active', k === tab);
+  }
+  els.navItems.forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.tab === tab);
+  });
+
+  if (tab === 'bookmarks') {
+    renderBookmarks();
+    refreshBookmarksEta();
+  } else if (tab === 'bus') {
+    ensureBusRoutesLoaded();
+  } else if (tab === 'mtr') {
+    renderMtrStations();
+    if (state.selectedMtr) refreshSelectedMtr();
+  }
+}
+
+function updateBookmarkBadge() {
+  const count = getBookmarks().length;
+  els.bookmarksBadge.textContent = String(count);
+  els.bookmarksBadge.classList.toggle('hidden', count === 0);
+}
+
+// =========================
+// BOOKMARKS TAB
+// =========================
+function renderBookmarks() {
+  const list = getBookmarks();
+  updateBookmarkBadge();
+
+  if (list.length === 0) {
+    els.bookmarksList.innerHTML = `
+      <div class="empty-state">
+        <div class="empty-icon">🚌🚇</div>
+        <h3>未有常用收藏</h3>
+        <p>喺「巴士」或「港鐵」撳 ★ 收藏你最常搭嘅車站，以後一開 App 即睇到站倒數，零廣告秒開！</p>
+        <div class="empty-actions">
+          <button class="btn-primary" id="empty-go-bus">搜尋巴士路線</button>
+          <button class="btn-secondary" id="empty-go-mtr">揀選港鐵站</button>
+        </div>
+      </div>
+    `;
+    document.getElementById('empty-go-bus')?.addEventListener('click', () => switchTab('bus'));
+    document.getElementById('empty-go-mtr')?.addEventListener('click', () => switchTab('mtr'));
+    return;
+  }
+
+  els.bookmarksList.innerHTML = list
+    .map((bm, index) => {
+      const entry = state.bookmarkEtaMap.get(bm.id);
+      const controls = `
+        <div class="bm-controls">
+          <button class="mini-btn" data-action="note" data-id="${esc(bm.id)}" title="編輯備註（如：返工、返屋企）">✏️</button>
+          ${index > 0 ? `<button class="mini-btn" data-action="up" data-id="${esc(bm.id)}" title="上移">↑</button>` : ''}
+          ${index < list.length - 1 ? `<button class="mini-btn" data-action="down" data-id="${esc(bm.id)}" title="下移">↓</button>` : ''}
+          <button class="mini-btn" data-action="remove" data-id="${esc(bm.id)}" title="移除收藏">✕</button>
+        </div>
+      `;
+
+      if (bm.kind === 'mtr') {
+        const lineInfo = MTR_LINE_MAP[bm.line] || { nameZh: bm.line, color: '#64748b', upLabel: '上行', downLabel: '下行' };
+        let bodyHtml = '<div class="eta-empty">載入實時列車班次中...</div>';
+        if (entry?.error) {
+          bodyHtml = `<div class="eta-empty">載入失敗（${esc(entry.error)}）</div>`;
+        } else if (entry?.data) {
+          const d = entry.data;
+          if (!d.ok) {
+            bodyHtml = `<div class="eta-empty">${esc(d.message)}</div>`;
+          } else {
+            const renderDir = (title, trains) => {
+              if (!trains || trains.length === 0) return '';
+              const rows = trains
+                .slice(0, 2)
+                .map(
+                  (t) => `
+                  <div class="mtr-bm-mini-row">
+                    <span>往 <strong>${esc(getStationName(t.dest))}</strong> <span class="eta-clock">(${esc(t.plat)}號月台)</span></span>
+                    <strong class="${minClass(t.ttnt)}">${esc(formatMinText(t.ttnt))}</strong>
+                  </div>`
+                )
+                .join('');
+              return `<div class="mtr-bm-dir-col"><div class="mtr-bm-dir-title">${esc(title)}</div>${rows}</div>`;
+            };
+            const upHtml = renderDir(lineInfo.upLabel, d.up);
+            const downHtml = renderDir(lineInfo.downLabel, d.down);
+            bodyHtml = `
+              ${d.isDelay ? '<div class="delay-banner" style="margin-bottom:8px;">⚠️ 列車服務有延誤</div>' : ''}
+              <div class="mtr-bm-dirs">${upHtml}${downHtml || ''}</div>
+            `;
+            if (!upHtml && !downHtml) {
+              bodyHtml = '<div class="eta-empty">目前暫無列車班次資料（或已過尾班車時間）</div>';
+            }
+          }
+        }
+
+        return `
+          <article class="bm-card" data-bm-id="${esc(bm.id)}">
+            <div class="bm-head">
+              <div class="bm-title-group">
+                <div class="bm-route-pill" style="background:${lineInfo.color};color:#fff;font-size:0.86rem;padding:8px 6px;">
+                  ${esc(lineInfo.nameZh)}
+                </div>
+                <div class="bm-info">
+                  <div class="bm-stop">
+                    <span>${esc(getStationName(bm.sta))}站</span>
+                    ${bm.note ? `<span class="bm-note-chip">${esc(bm.note)}</span>` : ''}
+                  </div>
+                  <div class="bm-sub">港鐵 ${esc(getStationEn(bm.sta))} (${esc(bm.sta)})</div>
+                </div>
+              </div>
+              ${controls}
+            </div>
+            <div class="bm-body">${bodyHtml}</div>
+          </article>
+        `;
+      }
+
+      // Bus bookmark
+      let bodyHtml = '<div class="eta-empty">載入實時到站中...</div>';
+      if (entry?.error) {
+        bodyHtml = `<div class="eta-empty">載入失敗（${esc(entry.error)}）</div>`;
+      } else if (entry?.data) {
+        const etas = entry.data;
+        if (etas.length === 0) {
+          bodyHtml = '<div class="eta-empty">暫時未有未來 60 分鐘班次（或非服務時間）</div>';
+        } else {
+          bodyHtml = `
+            <div class="bm-eta-strip">
+              ${etas
+                .map(
+                  (e, i) => `
+                <div class="bm-eta-box ${i === 0 ? 'primary' : ''}">
+                  <div class="big ${minClass(e.minutes)}">${esc(formatMinText(e.minutes))}</div>
+                  <div class="meta">
+                    <span>${esc(e.clock || '--:--')}</span>
+                    <span class="eta-tag ${e.isScheduled ? 'sched' : 'live'}">${e.isScheduled ? '預定' : '實時'}</span>
+                  </div>
+                </div>`
+                )
+                .join('')}
+            </div>
+          `;
+        }
+      }
+
+      return `
+        <article class="bm-card" data-bm-id="${esc(bm.id)}">
+          <div class="bm-head">
+            <div class="bm-title-group">
+              <div class="bm-route-pill op-${esc(bm.operator)}">${esc(bm.route)}</div>
+              <div class="bm-info">
+                <div class="bm-stop">
+                  <span>${esc(bm.stopNameZh)}</span>
+                  ${bm.note ? `<span class="bm-note-chip">${esc(bm.note)}</span>` : ''}
+                </div>
+                <div class="bm-sub">
+                  <span class="op-badge op-${esc(bm.operator)}">${esc(bm.operatorLabel || bm.operator)}</span>
+                  往 ${esc(bm.destZh)}
+                </div>
+              </div>
+            </div>
+            ${controls}
+          </div>
+          <div class="bm-body">${bodyHtml}</div>
+        </article>
+      `;
+    })
+    .join('');
+}
+
+async function refreshBookmarksEta() {
+  const list = getBookmarks();
+  if (list.length === 0) return;
+
+  await Promise.all(
+    list.map(async (bm) => {
+      try {
+        const data =
+          bm.kind === 'mtr'
+            ? await fetchMtrSchedule(bm.line, bm.sta)
+            : await fetchBusEta({
+                operator: bm.operator,
+                route: bm.route,
+                routeId: bm.routeId,
+                bound: bm.bound,
+                serviceType: bm.serviceType,
+                stopId: bm.stopId,
+                seq: bm.seq,
+              });
+        state.bookmarkEtaMap.set(bm.id, { loading: false, error: null, data });
+      } catch (err) {
+        state.bookmarkEtaMap.set(bm.id, { loading: false, error: err.message || '網絡錯誤', data: null });
+      }
+    })
+  );
+
+  els.bookmarksUpdated.textContent = `最後更新：${formatTimeNow()}（每 30 秒自動更新）`;
+  if (state.activeTab === 'bookmarks') {
+    renderBookmarks();
+  }
+}
+
+// =========================
+// BUS SEARCH & ROUTE DETAIL
+// =========================
+let busLoadingPromise = null;
+
+async function ensureBusRoutesLoaded() {
+  if (state.routesLoaded) {
+    renderBusRouteList();
+    return;
+  }
+  if (!busLoadingPromise) {
+    els.busLoadingBanner.textContent = '正在從 DATA.GOV.HK 載入全港巴士路線（九巴／城巴／嶼巴）...';
+    els.busLoadingBanner.classList.remove('hidden');
+    els.busRouteList.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
+
+    const partial = [];
+    busLoadingPromise = loadAllBusRoutes((op, list) => {
+      partial.push(...list);
+      state.routes = [...partial];
+      renderBusRouteList();
+    })
+      .then((all) => {
+        state.routes = all;
+        state.routesLoaded = true;
+        els.busLoadingBanner.classList.add('hidden');
+        renderBusRouteList();
+      })
+      .catch((err) => {
+        els.busLoadingBanner.textContent = `載入路線失敗：${err.message}，請稍後重試。`;
+        busLoadingPromise = null;
+      });
+  }
+}
+
+function getFilteredRoutes() {
+  const op = state.busOperator;
+  const q = state.busQuery.trim().toLowerCase();
+
+  let list = state.routes;
+  if (op !== 'ALL') {
+    list = list.filter((r) => r.operator === op);
+  }
+
+  if (!q) {
+    return list;
+  }
+
+  const scored = [];
+  for (const r of list) {
+    const rNum = r.route.toLowerCase();
+    const text = `${r.origZh} ${r.destZh} ${r.origEn} ${r.destEn}`.toLowerCase();
+    let score = 0;
+    if (rNum === q) score = 100;
+    else if (rNum.startsWith(q)) score = 70;
+    else if (rNum.includes(q)) score = 40;
+    else if (text.includes(q)) score = 20;
+
+    if (score > 0) {
+      scored.push({ r, score });
+    }
+  }
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    // Natural numeric sort for route numbers
+    return a.r.route.localeCompare(b.r.route, undefined, { numeric: true });
+  });
+
+  return scored.map((s) => s.r);
+}
+
+function renderBusRouteList() {
+  if (state.selectedRoute) return;
+
+  const filtered = getFilteredRoutes();
+  if (!state.routesLoaded && filtered.length === 0) return;
+
+  if (filtered.length === 0) {
+    els.busRouteList.innerHTML = `
+      <div class="empty-state">
+        <div class="empty-icon">🔍</div>
+        <h3>搵唔到符合嘅巴士路線</h3>
+        <p>試下輸入其他路線編號（如 1A、968、A21）或者切換巴士公司篩選。</p>
+      </div>
+    `;
+    return;
+  }
+
+  const slice = filtered.slice(0, state.busVisibleCount);
+  const cardsHtml = slice
+    .map(
+      (r) => `
+      <button class="route-card" data-route-key="${esc(r.key)}">
+        <div class="route-num-col">
+          <span class="op-badge op-${esc(r.operator)}">${esc(r.operatorLabel)}</span>
+          <span class="route-num">${esc(r.route)}</span>
+        </div>
+        <div class="route-info">
+          <div class="route-dest">
+            <span class="prefix">往</span>${esc(r.destZh)}
+            ${r.serviceType && r.serviceType !== '1' ? `<span class="route-special-tag">特別班 ${esc(r.serviceType)}</span>` : ''}
+            ${r.special ? '<span class="route-special-tag">特別班</span>' : ''}
+          </div>
+          <div class="route-orig">由 ${esc(r.origZh)} 開出</div>
+        </div>
+      </button>
+    `
+    )
+    .join('');
+
+  const moreBtn =
+    filtered.length > state.busVisibleCount
+      ? `<button class="load-more-btn" id="btn-load-more-routes">顯示更多路線（尚餘 ${filtered.length - state.busVisibleCount} 條）</button>`
+      : '';
+
+  els.busRouteList.innerHTML = cardsHtml + moreBtn;
+
+  document.getElementById('btn-load-more-routes')?.addEventListener('click', () => {
+    state.busVisibleCount += 80;
+    renderBusRouteList();
+  });
+}
+
+async function openBusRoute(routeObj) {
+  state.selectedRoute = routeObj;
+  state.selectedRouteStops = [];
+  state.expandedStops.clear();
+  state.stopEtaCache.clear();
+  state.nearestStopId = null;
+  state.nearestDistMap.clear();
+
+  // Hide search list, show detail panel
+  els.busRouteList.classList.add('hidden');
+  document.querySelector('#view-bus .search-sticky').classList.add('hidden');
+  els.busDetailPanel.classList.remove('hidden');
+
+  els.busDetailMeta.innerHTML = `
+    <div class="detail-route-top">
+      <span class="op-badge op-${esc(routeObj.operator)}">${esc(routeObj.operatorLabel)}</span>
+      <span class="detail-route-num">${esc(routeObj.route)}</span>
+      ${routeObj.serviceType !== '1' ? `<span class="route-special-tag">特別班次 ${esc(routeObj.serviceType)}</span>` : ''}
+    </div>
+    <div class="detail-route-dest">往 ${esc(routeObj.destZh)}</div>
+    <div class="detail-route-sub">由 ${esc(routeObj.origZh)} 開出 · 點擊車站即睇實時到站，按 ★ 收藏</div>
+  `;
+
+  els.busStopsList.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
+
+  try {
+    const stops = await fetchRouteStops(routeObj);
+    if (state.selectedRoute?.key !== routeObj.key) return;
+    state.selectedRouteStops = stops;
+
+    if (stops.length === 0) {
+      els.busStopsList.innerHTML = `
+        <div class="empty-state">
+          <h3>此方向未有車站資料</h3>
+          <p>此路線可能為循環線或單向特別班次，可按右上角「⇄ 轉方向」查看另一方向。</p>
+        </div>
+      `;
+      return;
+    }
+
+    renderRouteStops();
+  } catch (err) {
+    els.busStopsList.innerHTML = `
+      <div class="empty-state">
+        <h3>載入車站失敗</h3>
+        <p>${esc(err.message)}</p>
+      </div>
+    `;
+  }
+}
+
+function closeBusRoute() {
+  state.selectedRoute = null;
+  state.selectedRouteStops = [];
+  state.expandedStops.clear();
+  els.busDetailPanel.classList.add('hidden');
+  els.busRouteList.classList.remove('hidden');
+  document.querySelector('#view-bus .search-sticky').classList.remove('hidden');
+  renderBusRouteList();
+}
+
+function swapBusDirection() {
+  const cur = state.selectedRoute;
+  if (!cur) return;
+
+  if (cur.operator === 'KMB' || cur.operator === 'CTB') {
+    const targetBound = cur.bound === 'O' ? 'I' : 'O';
+    const opposite = state.routes.find(
+      (r) =>
+        r.operator === cur.operator &&
+        r.route === cur.route &&
+        r.bound === targetBound &&
+        r.serviceType === cur.serviceType
+    );
+    if (opposite) {
+      openBusRoute(opposite);
+      return;
+    }
+    // Fallback for KMB service_type 1 if special service doesn't have reverse
+    const fallback = state.routes.find(
+      (r) => r.operator === cur.operator && r.route === cur.route && r.bound === targetBound
+    );
+    if (fallback) {
+      openBusRoute(fallback);
+      return;
+    }
+  } else if (cur.operator === 'NLB') {
+    const opposite = state.routes.find(
+      (r) => r.operator === 'NLB' && r.route === cur.route && r.routeId !== cur.routeId
+    );
+    if (opposite) {
+      openBusRoute(opposite);
+      return;
+    }
+  }
+
+  showToast('此路線只有單向或循環線方向');
+}
+
+function makeStopKey(stop) {
+  return `${stop.seq}:${stop.stopId}`;
+}
+
+function renderRouteStops() {
+  const r = state.selectedRoute;
+  if (!r) return;
+
+  els.busStopsList.innerHTML = state.selectedRouteStops
+    .map((stop) => {
+      const sKey = makeStopKey(stop);
+      const expanded = state.expandedStops.has(sKey);
+      const isNearest = state.nearestStopId === stop.stopId;
+      const dist = state.nearestDistMap.get(stop.stopId);
+
+      const bmId = makeBookmarkId({
+        kind: 'bus',
+        operator: r.operator,
+        route: r.route,
+        routeId: r.routeId,
+        bound: r.bound,
+        serviceType: r.serviceType,
+        stopId: stop.stopId,
+        seq: stop.seq,
+      });
+      const starred = isBookmarked(bmId);
+
+      let drawerHtml = '';
+      if (expanded) {
+        const cache = state.stopEtaCache.get(sKey);
+        if (!cache || cache.loading) {
+          drawerHtml = '<div class="stop-eta-drawer"><div class="eta-empty">查詢實時到站中...</div></div>';
+        } else if (cache.error) {
+          drawerHtml = `<div class="stop-eta-drawer"><div class="eta-empty">查詢失敗：${esc(cache.error)}</div></div>`;
+        } else if (cache.data.length === 0) {
+          drawerHtml = '<div class="stop-eta-drawer"><div class="eta-empty">暫無未來 60 分鐘班次（或非服務時間）</div></div>';
+        } else {
+          const rows = cache.data
+            .map(
+              (e) => `
+              <div class="eta-row">
+                <div class="eta-main">
+                  <span class="eta-min ${minClass(e.minutes)}">${esc(formatMinText(e.minutes))}</span>
+                  ${e.clock ? `<span class="eta-clock">${esc(e.clock)}</span>` : ''}
+                </div>
+                <div class="eta-tags">
+                  <span class="eta-tag ${e.isScheduled ? 'sched' : 'live'}">${e.isScheduled ? '原定／預定' : 'GPS 實時'}</span>
+                  ${e.remark && !e.isScheduled ? `<span class="eta-tag">${esc(e.remark)}</span>` : ''}
+                </div>
+              </div>
+            `
+            )
+            .join('');
+          drawerHtml = `<div class="stop-eta-drawer"><div class="eta-list">${rows}</div></div>`;
+        }
+      }
+
+      return `
+        <div class="stop-card ${expanded ? 'expanded' : ''} ${isNearest ? 'nearest' : ''}" data-stop-key="${esc(sKey)}">
+          <div class="stop-row" data-toggle-stop="${esc(sKey)}">
+            <span class="stop-seq">${stop.seq}</span>
+            <div class="stop-name-wrap">
+              <div class="stop-name">
+                ${esc(stop.nameZh)}
+                ${dist != null ? `<span class="dist-tag">約 ${dist < 1000 ? `${Math.round(dist)}m` : `${(dist / 1000).toFixed(1)}km`}</span>` : ''}
+              </div>
+              ${stop.nameEn ? `<div class="stop-sub">${esc(stop.nameEn)}${stop.fare ? ` · 車費 $${esc(stop.fare)}` : ''}</div>` : ''}
+            </div>
+            <button
+              class="star-btn ${starred ? 'starred' : ''}"
+              data-star-stop="${esc(sKey)}"
+              title="${starred ? '取消收藏' : '加入常用收藏'}"
+              aria-label="${starred ? '取消收藏' : '加入常用收藏'}"
+            >${starred ? '★' : '☆'}</button>
+          </div>
+          ${drawerHtml}
+        </div>
+      `;
+    })
+    .join('');
+}
+
+async function fetchAndRenderStopEta(stop) {
+  const r = state.selectedRoute;
+  if (!r) return;
+  const sKey = makeStopKey(stop);
+
+  if (!state.stopEtaCache.has(sKey)) {
+    state.stopEtaCache.set(sKey, { loading: true, error: null, data: [] });
+    renderRouteStops();
+  }
+
+  try {
+    const data = await fetchBusEta({
+      operator: r.operator,
+      route: r.route,
+      routeId: r.routeId,
+      bound: r.bound,
+      serviceType: r.serviceType,
+      stopId: stop.stopId,
+      seq: stop.seq,
+    });
+    if (state.selectedRoute?.key !== r.key) return;
+    state.stopEtaCache.set(sKey, { loading: false, error: null, data });
+    renderRouteStops();
+  } catch (err) {
+    state.stopEtaCache.set(sKey, { loading: false, error: err.message, data: [] });
+    renderRouteStops();
+  }
+}
+
+async function refreshExpandedBusStops() {
+  if (!state.selectedRoute || state.expandedStops.size === 0) return;
+  const stopsToUpdate = state.selectedRouteStops.filter((s) => state.expandedStops.has(makeStopKey(s)));
+  await Promise.all(stopsToUpdate.map((s) => fetchAndRenderStopEta(s)));
+}
+
+function locateNearestStopOnRoute() {
+  if (!state.selectedRouteStops.length) return;
+  if (!navigator.geolocation) {
+    showToast('你的瀏覽器不支援 GPS 定位');
+    return;
+  }
+  showToast('正在定位最近車站...');
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      const { latitude, longitude } = pos.coords;
+      let bestStop = null;
+      let bestDist = Infinity;
+      state.nearestDistMap.clear();
+
+      for (const s of state.selectedRouteStops) {
+        if (Number.isFinite(s.lat) && Number.isFinite(s.lng)) {
+          const d = haversineMeters(latitude, longitude, s.lat, s.lng);
+          state.nearestDistMap.set(s.stopId, d);
+          if (d < bestDist) {
+            bestDist = d;
+            bestStop = s;
+          }
+        }
+      }
+
+      if (bestStop) {
+        state.nearestStopId = bestStop.stopId;
+        const sKey = makeStopKey(bestStop);
+        state.expandedStops.add(sKey);
+        renderRouteStops();
+        fetchAndRenderStopEta(bestStop);
+        const card = els.busStopsList.querySelector(`[data-stop-key="${CSS.escape(sKey)}"]`);
+        card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        showToast(`最近車站：${bestStop.nameZh}（約 ${Math.round(bestDist)}m）`);
+      } else {
+        showToast('此路線車站暫無座標資料');
+      }
+    },
+    () => {
+      showToast('未能取得位置權限，請於瀏覽器允許定位');
+    },
+    { enableHighAccuracy: true, timeout: 8000 }
+  );
+}
+
+// =========================
+// MTR TAB
+// =========================
+function renderMtrLinePills() {
+  const allActive = state.mtrLineFilter === 'ALL';
+  const pills = [
+    `<button class="mtr-pill ${allActive ? 'active' : ''}" style="${allActive ? 'background:#334155;' : ''}" data-mtr-line="ALL">全部路綫</button>`,
+    ...MTR_LINES.map((l) => {
+      const active = state.mtrLineFilter === l.code;
+      return `
+        <button
+          class="mtr-pill ${active ? 'active' : ''}"
+          style="${active ? `background:${l.color};` : ''}"
+          data-mtr-line="${l.code}"
+        >
+          <span class="mtr-line-dot" style="background:${active ? '#fff' : l.color};"></span>
+          ${esc(l.nameZh)}
+        </button>
+      `;
+    }),
+  ];
+  els.mtrLinePills.innerHTML = pills.join('');
+}
+
+function renderMtrStations() {
+  if (state.selectedMtr) return;
+
+  renderMtrLinePills();
+  const q = state.mtrQuery.trim().toLowerCase();
+  const linesToShow =
+    state.mtrLineFilter === 'ALL'
+      ? MTR_LINES
+      : MTR_LINES.filter((l) => l.code === state.mtrLineFilter);
+
+  const items = [];
+  for (const line of linesToShow) {
+    for (const sta of line.stations) {
+      const info = MTR_STATIONS[sta] || { zh: sta, en: sta };
+      if (q) {
+        const hay = `${info.zh} ${info.en} ${sta} ${line.nameZh} ${line.code}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      items.push({ line, sta, info });
+    }
+  }
+
+  if (items.length === 0) {
+    els.mtrStationList.innerHTML = `
+      <div class="empty-state" style="grid-column: 1 / -1;">
+        <div class="empty-icon">🚇</div>
+        <h3>搵唔到符合嘅港鐵站</h3>
+        <p>請試下輸入其他站名（例如：旺角、中環、將軍澳、TKO）。</p>
+      </div>
+    `;
+    return;
+  }
+
+  els.mtrStationList.innerHTML = items
+    .map(
+      ({ line, sta, info }) => `
+      <button
+        class="mtr-station-card"
+        style="--line-color:${line.color};"
+        data-mtr-open-line="${line.code}"
+        data-mtr-open-sta="${sta}"
+      >
+        <div class="mtr-sta-line-tag">
+          <span class="mtr-line-dot" style="background:${line.color};"></span>
+          ${esc(line.nameZh)}
+        </div>
+        <div class="mtr-sta-zh">${esc(info.zh)}</div>
+        <div class="mtr-sta-en">${esc(info.en)} · ${sta}</div>
+      </button>
+    `
+    )
+    .join('');
+}
+
+async function openMtrStation(lineCode, staCode) {
+  state.selectedMtr = { line: lineCode, sta: staCode };
+  state.mtrSchedule = null;
+
+  els.mtrStationList.classList.add('hidden');
+  document.querySelector('#view-mtr .search-sticky').classList.add('hidden');
+  els.mtrDetailPanel.classList.remove('hidden');
+
+  const line = MTR_LINE_MAP[lineCode];
+  updateMtrBookmarkBtn();
+
+  els.mtrDetailMeta.innerHTML = `
+    <div class="detail-route-top">
+      <span class="op-badge" style="background:${line.color};color:#fff;">${esc(line.nameZh)}</span>
+      <span class="detail-route-num">${esc(getStationName(staCode))}站</span>
+    </div>
+    <div class="detail-route-sub">${esc(getStationEn(staCode))} (${staCode}) · 官方港鐵實時列車班次</div>
+  `;
+
+  els.mtrScheduleContent.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div>';
+  await refreshSelectedMtr();
+}
+
+function updateMtrBookmarkBtn() {
+  if (!state.selectedMtr) return;
+  const id = makeBookmarkId({ kind: 'mtr', line: state.selectedMtr.line, sta: state.selectedMtr.sta });
+  const starred = isBookmarked(id);
+  els.btnMtrBookmark.textContent = starred ? '★ 已收藏車站' : '☆ 收藏車站';
+  els.btnMtrBookmark.classList.toggle('active', starred);
+}
+
+async function refreshSelectedMtr() {
+  if (!state.selectedMtr) return;
+  const { line, sta } = state.selectedMtr;
+  const lineInfo = MTR_LINE_MAP[line];
+
+  try {
+    const res = await fetchMtrSchedule(line, sta);
+    if (state.selectedMtr?.line !== line || state.selectedMtr?.sta !== sta) return;
+    state.mtrSchedule = res;
+
+    if (!res.ok) {
+      els.mtrScheduleContent.innerHTML = `
+        <div class="empty-state">
+          <h3>暫時未能顯示班次</h3>
+          <p>${esc(res.message)}</p>
+        </div>
+      `;
+      return;
+    }
+
+    const buildSection = (title, trains) => {
+      if (!trains || trains.length === 0) return '';
+      const rows = trains
+        .map(
+          (t) => `
+          <div class="mtr-train-row">
+            <div class="mtr-train-left">
+              <span class="plat-badge" style="--line-color:${lineInfo.color};">${esc(t.plat)}</span>
+              <div>
+                <div class="mtr-train-dest">往 ${esc(getStationName(t.dest))}</div>
+                <div class="eta-clock">${esc(getStationEn(t.dest))} · ${esc(t.plat)} 號月台</div>
+              </div>
+            </div>
+            <div class="mtr-train-right">
+              <div class="eta-min ${minClass(t.ttnt)}">${esc(formatMinText(t.ttnt))}</div>
+              <div class="eta-clock">${esc(t.time)}</div>
+            </div>
+          </div>
+        `
+        )
+        .join('');
+      return `
+        <div class="mtr-dir-card" style="--line-color:${lineInfo.color};">
+          <div class="mtr-dir-head">
+            <span>${esc(title)}</span>
+            <span class="eta-clock">${esc(res.currTime.slice(11, 19))}</span>
+          </div>
+          ${rows}
+        </div>
+      `;
+    };
+
+    const upHtml = buildSection(lineInfo.upLabel, res.up);
+    const downHtml = buildSection(lineInfo.downLabel, res.down);
+    const delayHtml = res.isDelay ? '<div class="delay-banner">⚠️ 港鐵提示：此路綫目前列車服務有延誤</div>' : '';
+
+    if (!upHtml && !downHtml) {
+      els.mtrScheduleContent.innerHTML = `${delayHtml}<div class="empty-state"><h3>暫無班次資料</h3><p>目前可能已過服務時間或為終點站單向落客。</p></div>`;
+    } else {
+      els.mtrScheduleContent.innerHTML = `${delayHtml}${upHtml}${downHtml}`;
+    }
+  } catch (err) {
+    els.mtrScheduleContent.innerHTML = `
+      <div class="empty-state">
+        <h3>載入失敗</h3>
+        <p>${esc(err.message)}</p>
+      </div>
+    `;
+  }
+}
+
+function closeMtrStation() {
+  state.selectedMtr = null;
+  state.mtrSchedule = null;
+  els.mtrDetailPanel.classList.add('hidden');
+  els.mtrStationList.classList.remove('hidden');
+  document.querySelector('#view-mtr .search-sticky').classList.remove('hidden');
+  renderMtrStations();
+}
+
+// =========================
+// GLOBAL REFRESH & TIMER
+// =========================
+async function refreshCurrentView() {
+  els.btnRefresh.classList.add('spinning');
+  state.countdown = 30;
+  els.refreshCountdown.textContent = '30s';
+  try {
+    if (state.activeTab === 'bookmarks') {
+      await refreshBookmarksEta();
+    } else if (state.activeTab === 'bus' && state.selectedRoute) {
+      await refreshExpandedBusStops();
+    } else if (state.activeTab === 'mtr' && state.selectedMtr) {
+      await refreshSelectedMtr();
+    }
+  } finally {
+    setTimeout(() => els.btnRefresh.classList.remove('spinning'), 300);
+  }
+}
+
+function startAutoRefreshTimer() {
+  setInterval(() => {
+    if (document.hidden) return;
+    state.countdown -= 1;
+    if (state.countdown <= 0) {
+      refreshCurrentView();
+    } else {
+      els.refreshCountdown.textContent = `${state.countdown}s`;
+    }
+  }, 1000);
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      refreshCurrentView();
+    }
+  });
+}
+
+// =========================
+// EVENT LISTENERS
+// =========================
+function bindEvents() {
+  // Bottom Nav
+  els.navItems.forEach((btn) => {
+    btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+  });
+
+  // Topbar actions
+  els.btnRefresh.addEventListener('click', () => {
+    refreshCurrentView();
+    showToast('已更新實時到站時間');
+  });
+
+  els.btnTheme.addEventListener('click', () => {
+    const cur = document.documentElement.getAttribute('data-theme');
+    applyTheme(cur === 'light' ? 'dark' : 'light');
+  });
+
+  // Bookmarks interactions
+  els.bookmarksList.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-action]');
+    if (!btn) return;
+    const { action, id } = btn.dataset;
+    if (action === 'remove') {
+      removeBookmark(id);
+      state.bookmarkEtaMap.delete(id);
+      renderBookmarks();
+      showToast('已移除收藏');
+    } else if (action === 'up') {
+      moveBookmark(id, -1);
+      renderBookmarks();
+    } else if (action === 'down') {
+      moveBookmark(id, 1);
+      renderBookmarks();
+    } else if (action === 'note') {
+      const bm = getBookmarks().find((b) => b.id === id);
+      const next = window.prompt('輸入自訂標籤（例如：返工、返屋企，留空可清除）', bm?.note || '');
+      if (next !== null) {
+        updateBookmarkNote(id, next);
+        renderBookmarks();
+      }
+    }
+  });
+
+  // Bus Search & Filters
+  els.busSearchInput.addEventListener('input', (e) => {
+    state.busQuery = e.target.value;
+    state.busVisibleCount = 60;
+    els.busSearchClear.classList.toggle('hidden', !state.busQuery);
+    renderBusRouteList();
+  });
+
+  els.busSearchClear.addEventListener('click', () => {
+    els.busSearchInput.value = '';
+    state.busQuery = '';
+    els.busSearchClear.classList.add('hidden');
+    renderBusRouteList();
+    els.busSearchInput.focus();
+  });
+
+  els.busOperatorFilters.addEventListener('click', (e) => {
+    const btn = e.target.closest('.filter-pill');
+    if (!btn) return;
+    state.busOperator = btn.dataset.op;
+    state.busVisibleCount = 60;
+    els.busOperatorFilters.querySelectorAll('.filter-pill').forEach((p) => p.classList.toggle('active', p === btn));
+    renderBusRouteList();
+  });
+
+  els.busRouteList.addEventListener('click', (e) => {
+    const card = e.target.closest('.route-card');
+    if (!card) return;
+    const routeObj = state.routes.find((r) => r.key === card.dataset.routeKey);
+    if (routeObj) openBusRoute(routeObj);
+  });
+
+  els.btnBusBack.addEventListener('click', closeBusRoute);
+  els.btnSwapDir.addEventListener('click', swapBusDirection);
+  els.btnNearestStop.addEventListener('click', locateNearestStopOnRoute);
+
+  els.busStopsList.addEventListener('click', (e) => {
+    const starBtn = e.target.closest('[data-star-stop]');
+    if (starBtn) {
+      e.stopPropagation();
+      const sKey = starBtn.dataset.starStop;
+      const stop = state.selectedRouteStops.find((s) => makeStopKey(s) === sKey);
+      const r = state.selectedRoute;
+      if (!stop || !r) return;
+      const res = toggleBookmark({
+        kind: 'bus',
+        operator: r.operator,
+        operatorLabel: r.operatorLabel,
+        route: r.route,
+        routeId: r.routeId || null,
+        bound: r.bound,
+        serviceType: r.serviceType,
+        origZh: r.origZh,
+        destZh: r.destZh,
+        stopId: stop.stopId,
+        stopNameZh: stop.nameZh,
+        seq: stop.seq,
+      });
+      updateBookmarkBadge();
+      renderRouteStops();
+      showToast(res.added ? `已收藏 ${r.route}（${stop.nameZh}）` : '已取消收藏');
+      return;
+    }
+
+    const row = e.target.closest('[data-toggle-stop]');
+    if (!row) return;
+    const sKey = row.dataset.toggleStop;
+    const stop = state.selectedRouteStops.find((s) => makeStopKey(s) === sKey);
+    if (!stop) return;
+
+    if (state.expandedStops.has(sKey)) {
+      state.expandedStops.delete(sKey);
+      renderRouteStops();
+    } else {
+      state.expandedStops.add(sKey);
+      fetchAndRenderStopEta(stop);
+    }
+  });
+
+  // MTR Search & Interactions
+  els.mtrSearchInput.addEventListener('input', (e) => {
+    state.mtrQuery = e.target.value;
+    els.mtrSearchClear.classList.toggle('hidden', !state.mtrQuery);
+    renderMtrStations();
+  });
+
+  els.mtrSearchClear.addEventListener('click', () => {
+    els.mtrSearchInput.value = '';
+    state.mtrQuery = '';
+    els.mtrSearchClear.classList.add('hidden');
+    renderMtrStations();
+    els.mtrSearchInput.focus();
+  });
+
+  els.mtrLinePills.addEventListener('click', (e) => {
+    const pill = e.target.closest('[data-mtr-line]');
+    if (!pill) return;
+    state.mtrLineFilter = pill.dataset.mtrLine;
+    renderMtrStations();
+  });
+
+  els.mtrStationList.addEventListener('click', (e) => {
+    const card = e.target.closest('.mtr-station-card');
+    if (!card) return;
+    openMtrStation(card.dataset.mtrOpenLine, card.dataset.mtrOpenSta);
+  });
+
+  els.btnMtrBack.addEventListener('click', closeMtrStation);
+  els.btnMtrBookmark.addEventListener('click', () => {
+    if (!state.selectedMtr) return;
+    const { line, sta } = state.selectedMtr;
+    const res = toggleBookmark({ kind: 'mtr', line, sta });
+    updateBookmarkBadge();
+    updateMtrBookmarkBtn();
+    showToast(res.added ? `已收藏 ${getStationName(sta)}站` : '已取消收藏');
+  });
+
+  // Backup Modal
+  els.btnBackup.addEventListener('click', () => {
+    els.backupTextarea.value = exportBookmarksJson();
+    els.backupModal.classList.remove('hidden');
+  });
+
+  els.btnCloseModal.addEventListener('click', () => els.backupModal.classList.add('hidden'));
+  els.backupModal.addEventListener('click', (e) => {
+    if (e.target === els.backupModal) els.backupModal.classList.add('hidden');
+  });
+
+  els.btnCopyBackup.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(els.backupTextarea.value);
+      showToast('已複製備份到剪貼簿');
+    } catch {
+      els.backupTextarea.select();
+      showToast('請手動全選並複製內容');
+    }
+  });
+
+  els.btnImportBackup.addEventListener('click', () => {
+    try {
+      const imported = importBookmarksJson(els.backupTextarea.value);
+      els.backupModal.classList.add('hidden');
+      renderBookmarks();
+      refreshBookmarksEta();
+      showToast(`已成功還原 ${imported.length} 個常用收藏`);
+    } catch (err) {
+      showToast(`匯入失敗：${err.message}`);
+    }
+  });
+}
+
+// Register PWA Service Worker
+function registerSW() {
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+}
+
+// Init
+function init() {
+  initTheme();
+  bindEvents();
+  registerSW();
+  updateBookmarkBadge();
+
+  // If user has bookmarks, start on Bookmarks; otherwise start on Bus search for instant action!
+  const hasBookmarks = getBookmarks().length > 0;
+  switchTab(hasBookmarks ? 'bookmarks' : 'bus');
+  startAutoRefreshTimer();
+}
+
+init();

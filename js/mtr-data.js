@@ -1,0 +1,221 @@
+// Complete Hong Kong MTR Lines & Stations for Official Next Train API
+// Endpoint: https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php?line={LINE}&sta={STA}
+
+export const MTR_STATIONS = {
+  // Airport Express & Tung Chung Line
+  HOK: { zh: '香港', en: 'Hong Kong' },
+  KOW: { zh: '九龍', en: 'Kowloon' },
+  OLY: { zh: '奧運', en: 'Olympic' },
+  NAC: { zh: '南昌', en: 'Nam Cheong' },
+  LAK: { zh: '荔景', en: 'Lai King' },
+  TSY: { zh: '青衣', en: 'Tsing Yi' },
+  SUN: { zh: '欣澳', en: 'Sunny Bay' },
+  TUC: { zh: '東涌', en: 'Tung Chung' },
+  AIR: { zh: '機場', en: 'Airport' },
+  AWE: { zh: '博覽館', en: 'AsiaWorld-Expo' },
+  DIS: { zh: '迪士尼', en: 'Disneyland Resort' },
+
+  // Tsuen Wan Line
+  CEN: { zh: '中環', en: 'Central' },
+  ADM: { zh: '金鐘', en: 'Admiralty' },
+  TST: { zh: '尖沙咀', en: 'Tsim Sha Tsui' },
+  JOR: { zh: '佐敦', en: 'Jordan' },
+  YMT: { zh: '油麻地', en: 'Yau Ma Tei' },
+  MOK: { zh: '旺角', en: 'Mong Kok' },
+  PRP: { zh: '太子', en: 'Prince Edward' },
+  SSP: { zh: '深水埗', en: 'Sham Shui Po' },
+  CSW: { zh: '長沙灣', en: 'Cheung Sha Wan' },
+  LCK: { zh: '荔枝角', en: 'Lai Chi Kok' },
+  MEF: { zh: '美孚', en: 'Mei Foo' },
+  KWF: { zh: '葵芳', en: 'Kwai Fong' },
+  KWH: { zh: '葵興', en: 'Kwai Hing' },
+  TWH: { zh: '大窩口', en: 'Tai Wo Hau' },
+  TSW: { zh: '荃灣', en: 'Tsuen Wan' },
+
+  // Kwun Tong Line
+  WHA: { zh: '黃埔', en: 'Whampoa' },
+  HOM: { zh: '何文田', en: 'Ho Man Tin' },
+  SKM: { zh: '石硤尾', en: 'Shek Kip Mei' },
+  KOT: { zh: '九龍塘', en: 'Kowloon Tong' },
+  LOF: { zh: '樂富', en: 'Lok Fu' },
+  WTS: { zh: '黃大仙', en: 'Wong Tai Sin' },
+  DIH: { zh: '鑽石山', en: 'Diamond Hill' },
+  CHH: { zh: '彩虹', en: 'Choi Hung' },
+  KOB: { zh: '九龍灣', en: 'Kowloon Bay' },
+  NTK: { zh: '牛頭角', en: 'Ngau Tau Kok' },
+  KWT: { zh: '觀塘', en: 'Kwun Tong' },
+  LAT: { zh: '藍田', en: 'Lam Tin' },
+  YAT: { zh: '油塘', en: 'Yau Tong' },
+  TIK: { zh: '調景嶺', en: 'Tiu Keng Leng' },
+
+  // Island Line
+  KET: { zh: '堅尼地城', en: 'Kennedy Town' },
+  HKU: { zh: '香港大學', en: 'HKU' },
+  SYP: { zh: '西營盤', en: 'Sai Ying Pun' },
+  SHW: { zh: '上環', en: 'Sheung Wan' },
+  WAC: { zh: '灣仔', en: 'Wan Chai' },
+  CAB: { zh: '銅鑼灣', en: 'Causeway Bay' },
+  TIH: { zh: '天后', en: 'Tin Hau' },
+  FOH: { zh: '炮台山', en: 'Fortress Hill' },
+  NOP: { zh: '北角', en: 'North Point' },
+  QUB: { zh: '鰂魚涌', en: 'Quarry Bay' },
+  TAK: { zh: '太古', en: 'Tai Koo' },
+  SWH: { zh: '西灣河', en: 'Sai Wan Ho' },
+  SKW: { zh: '筲箕灣', en: 'Shau Kei Wan' },
+  HFC: { zh: '杏花邨', en: 'Heng Fa Chuen' },
+  CHW: { zh: '柴灣', en: 'Chai Wan' },
+
+  // Tseung Kwan O Line
+  TKO: { zh: '將軍澳', en: 'Tseung Kwan O' },
+  HAH: { zh: '坑口', en: 'Hang Hau' },
+  POA: { zh: '寶琳', en: 'Po Lam' },
+  LHP: { zh: '康城', en: 'LOHAS Park' },
+
+  // Tuen Ma Line
+  WKS: { zh: '烏溪沙', en: 'Wu Kai Sha' },
+  MOS: { zh: '馬鞍山', en: 'Ma On Shan' },
+  HEO: { zh: '恆安', en: 'Heng On' },
+  TSH: { zh: '大水坑', en: 'Tai Shui Hang' },
+  SHM: { zh: '石門', en: 'Shek Mun' },
+  CIO: { zh: '第一城', en: 'City One' },
+  STW: { zh: '沙田圍', en: 'Sha Tin Wai' },
+  CKT: { zh: '車公廟', en: 'Che Kung Temple' },
+  TAW: { zh: '大圍', en: 'Tai Wai' },
+  HIK: { zh: '顯徑', en: 'Hin Keng' },
+  KAT: { zh: '啟德', en: 'Kai Tak' },
+  SUW: { zh: '宋皇臺', en: 'Sung Wong Toi' },
+  TKW: { zh: '土瓜灣', en: 'To Kwa Wan' },
+  HUH: { zh: '紅磡', en: 'Hung Hom' },
+  ETS: { zh: '尖東', en: 'East Tsim Sha Tsui' },
+  AUS: { zh: '柯士甸', en: 'Austin' },
+  TWW: { zh: '荃灣西', en: 'Tsuen Wan West' },
+  KSR: { zh: '錦上路', en: 'Kam Sheung Road' },
+  YUL: { zh: '元朗', en: 'Yuen Long' },
+  LOP: { zh: '朗屏', en: 'Long Ping' },
+  TIS: { zh: '天水圍', en: 'Tin Shui Wai' },
+  SIH: { zh: '兆康', en: 'Siu Hong' },
+  TUM: { zh: '屯門', en: 'Tuen Mun' },
+
+  // East Rail Line
+  EXC: { zh: '會展', en: 'Exhibition Centre' },
+  MKK: { zh: '旺角東', en: 'Mong Kok East' },
+  SHT: { zh: '沙田', en: 'Sha Tin' },
+  FOO: { zh: '火炭', en: 'Fo Tan' },
+  RAC: { zh: '馬場', en: 'Racecourse' },
+  UNI: { zh: '大學', en: 'University' },
+  TAP: { zh: '大埔墟', en: 'Tai Po Market' },
+  TWO: { zh: '太和', en: 'Tai Wo' },
+  FAN: { zh: '粉嶺', en: 'Fanling' },
+  SHS: { zh: '上水', en: 'Sheung Shui' },
+  LOW: { zh: '羅湖', en: 'Lo Wu' },
+  LMC: { zh: '落馬洲', en: 'Lok Ma Chau' },
+
+  // South Island Line
+  OCP: { zh: '海洋公園', en: 'Ocean Park' },
+  WCH: { zh: '黃竹坑', en: 'Wong Chuk Hang' },
+  LET: { zh: '利東', en: 'Lei Tung' },
+  SOH: { zh: '海怡半島', en: 'South Horizons' },
+};
+
+export const MTR_LINES = [
+  {
+    code: 'TWL',
+    nameZh: '荃灣綫',
+    nameEn: 'Tsuen Wan Line',
+    color: '#E2231A',
+    upLabel: '往 荃灣',
+    downLabel: '往 中環',
+    stations: ['CEN', 'ADM', 'TST', 'JOR', 'YMT', 'MOK', 'PRP', 'SSP', 'CSW', 'LCK', 'MEF', 'LAK', 'KWF', 'KWH', 'TWH', 'TSW'],
+  },
+  {
+    code: 'KTL',
+    nameZh: '觀塘綫',
+    nameEn: 'Kwun Tong Line',
+    color: '#00AB4E',
+    upLabel: '往 調景嶺',
+    downLabel: '往 黃埔',
+    stations: ['WHA', 'HOM', 'YMT', 'MOK', 'PRP', 'SKM', 'KOT', 'LOF', 'WTS', 'DIH', 'CHH', 'KOB', 'NTK', 'KWT', 'LAT', 'YAT', 'TIK'],
+  },
+  {
+    code: 'ISL',
+    nameZh: '港島綫',
+    nameEn: 'Island Line',
+    color: '#0071CE',
+    upLabel: '往 柴灣',
+    downLabel: '往 堅尼地城',
+    stations: ['KET', 'HKU', 'SYP', 'SHW', 'CEN', 'ADM', 'WAC', 'CAB', 'TIH', 'FOH', 'NOP', 'QUB', 'TAK', 'SWH', 'SKW', 'HFC', 'CHW'],
+  },
+  {
+    code: 'TKL',
+    nameZh: '將軍澳綫',
+    nameEn: 'Tseung Kwan O Line',
+    color: '#7D499D',
+    upLabel: '往 寶琳 / 康城',
+    downLabel: '往 北角',
+    stations: ['NOP', 'QUB', 'YAT', 'TIK', 'TKO', 'HAH', 'POA', 'LHP'],
+  },
+  {
+    code: 'TML',
+    nameZh: '屯馬綫',
+    nameEn: 'Tuen Ma Line',
+    color: '#9A3820',
+    upLabel: '往 屯門',
+    downLabel: '往 烏溪沙',
+    stations: ['WKS', 'MOS', 'HEO', 'TSH', 'SHM', 'CIO', 'STW', 'CKT', 'TAW', 'HIK', 'DIH', 'KAT', 'SUW', 'TKW', 'HOM', 'HUH', 'ETS', 'AUS', 'NAC', 'MEF', 'TWW', 'KSR', 'YUL', 'LOP', 'TIS', 'SIH', 'TUM'],
+  },
+  {
+    code: 'EAL',
+    nameZh: '東鐵綫',
+    nameEn: 'East Rail Line',
+    color: '#53B7E8',
+    upLabel: '往 羅湖 / 落馬洲',
+    downLabel: '往 金鐘',
+    stations: ['ADM', 'EXC', 'HUH', 'MKK', 'KOT', 'TAW', 'SHT', 'FOO', 'RAC', 'UNI', 'TAP', 'TWO', 'FAN', 'SHS', 'LOW', 'LMC'],
+  },
+  {
+    code: 'TCL',
+    nameZh: '東涌綫',
+    nameEn: 'Tung Chung Line',
+    color: '#F38B00',
+    upLabel: '往 東涌',
+    downLabel: '往 香港',
+    stations: ['HOK', 'KOW', 'OLY', 'NAC', 'LAK', 'TSY', 'SUN', 'TUC'],
+  },
+  {
+    code: 'SIL',
+    nameZh: '南港島綫',
+    nameEn: 'South Island Line',
+    color: '#B6BD00',
+    upLabel: '往 海怡半島',
+    downLabel: '往 金鐘',
+    stations: ['ADM', 'OCP', 'WCH', 'LET', 'SOH'],
+  },
+  {
+    code: 'AEL',
+    nameZh: '機場快綫',
+    nameEn: 'Airport Express',
+    color: '#007078',
+    upLabel: '往 機場 / 博覽館',
+    downLabel: '往 香港',
+    stations: ['HOK', 'KOW', 'TSY', 'AIR', 'AWE'],
+  },
+  {
+    code: 'DRL',
+    nameZh: '迪士尼綫',
+    nameEn: 'Disneyland Resort Line',
+    color: '#F173AC',
+    upLabel: '往 迪士尼',
+    downLabel: '往 欣澳',
+    stations: ['SUN', 'DIS'],
+  },
+];
+
+export const MTR_LINE_MAP = Object.fromEntries(MTR_LINES.map((l) => [l.code, l]));
+
+export function getStationName(code) {
+  return MTR_STATIONS[code]?.zh || code;
+}
+
+export function getStationEn(code) {
+  return MTR_STATIONS[code]?.en || code;
+}
