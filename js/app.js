@@ -3,6 +3,8 @@ import {
   loadAllBusRoutes,
   fetchRouteStops,
   fetchBusEta,
+  fetchKmbStopEta,
+  findNearbyStops,
   fetchMtrSchedule,
 } from './api.js';
 import {
@@ -41,6 +43,16 @@ const state = {
 
   bookmarkEtaMap: new Map(), // bookmarkId -> { loading, error, data }
   countdown: 30,
+
+  nearbyCoords: null, // { lat, lng, label }
+  nearbyLoading: false,
+  nearbyError: null,
+  nearbyStops: [],
+  nearbyTypeFilter: 'ALL', // 'ALL' | 'kmb_stop' | 'mtr_station'
+  nearbyRadius: 1000,
+  nearbyVisibleCount: 15,
+  nearbyExpanded: new Set(),
+  nearbyEtaCache: new Map(), // stop.id -> { loading, error, data }
 };
 
 // DOM References
@@ -63,6 +75,13 @@ const els = {
   bookmarksList: document.getElementById('bookmarks-list'),
   bookmarksUpdated: document.getElementById('bookmarks-updated'),
   btnBackup: document.getElementById('btn-backup'),
+
+  nearbySubtitle: document.getElementById('nearby-subtitle'),
+  btnNearbyLocate: document.getElementById('btn-nearby-locate'),
+  nearbyToolbar: document.getElementById('nearby-toolbar'),
+  nearbyTypeFilters: document.getElementById('nearby-type-filters'),
+  nearbyRadiusGroup: document.getElementById('nearby-radius-group'),
+  nearbyList: document.getElementById('nearby-list'),
 
   busSearchInput: document.getElementById('bus-search-input'),
   busSearchClear: document.getElementById('bus-search-clear'),
@@ -165,7 +184,9 @@ function switchTab(tab) {
 
   if (tab === 'bookmarks') {
     renderBookmarks();
+    renderNearbyStops();
     refreshBookmarksEta();
+    refreshExpandedNearbyStops();
   } else if (tab === 'bus') {
     ensureBusRoutesLoaded();
   } else if (tab === 'mtr') {
@@ -357,6 +378,324 @@ async function refreshBookmarksEta() {
   if (state.activeTab === 'bookmarks') {
     renderBookmarks();
   }
+}
+
+// =========================
+// NEARBY 1KM STOPS (HOME)
+// =========================
+const HK_PRESET_LOCATIONS = [
+  { label: '旺角', lat: 22.3193, lng: 114.1694 },
+  { label: '中環', lat: 22.2819, lng: 114.1581 },
+  { label: '觀塘', lat: 22.3122, lng: 114.2264 },
+  { label: '將軍澳', lat: 22.3075, lng: 114.2600 },
+  { label: '沙田', lat: 22.3826, lng: 114.1873 },
+];
+
+function formatDist(meters) {
+  if (meters < 1000) return `${Math.round(meters)}m`;
+  return `${(meters / 1000).toFixed(2)}km`;
+}
+
+async function loadNearbyAtCoords(lat, lng, label = '目前位置') {
+  state.nearbyCoords = { lat, lng, label };
+  state.nearbyLoading = true;
+  state.nearbyError = null;
+  state.nearbyVisibleCount = 15;
+  state.nearbyExpanded.clear();
+  state.nearbyEtaCache.clear();
+  els.nearbySubtitle.textContent = `正在搜尋「${label}」方圓 ${state.nearbyRadius >= 1000 ? '1 公里' : `${state.nearbyRadius}m`} 內的車站...`;
+  renderNearbyStops();
+
+  try {
+    const stops = await findNearbyStops(lat, lng, state.nearbyRadius);
+    state.nearbyStops = stops;
+    state.nearbyLoading = false;
+    els.nearbyToolbar.classList.remove('hidden');
+    els.nearbySubtitle.textContent = `${label} · ${state.nearbyRadius >= 1000 ? '1 公里' : `${state.nearbyRadius}m`}內找到 ${stops.length} 個車站`;
+
+    // Auto-expand the #1 closest stop so live ETAs show up immediately
+    if (stops.length > 0) {
+      state.nearbyExpanded.add(stops[0].id);
+      renderNearbyStops();
+      fetchNearbyStopEta(stops[0]);
+    } else {
+      renderNearbyStops();
+    }
+  } catch (err) {
+    state.nearbyLoading = false;
+    state.nearbyError = err.message || '載入附近車站失敗';
+    els.nearbySubtitle.textContent = '載入附近車站失敗';
+    renderNearbyStops();
+  }
+}
+
+function requestNearbyLocation(silent = false) {
+  if (!navigator.geolocation) {
+    state.nearbyError = '此瀏覽器不支援 GPS 定位，可改用下方地區快速預覽。';
+    renderNearbyStops();
+    return;
+  }
+  state.nearbyLoading = true;
+  state.nearbyError = null;
+  els.nearbySubtitle.textContent = '正在取得 GPS 位置...';
+  renderNearbyStops();
+
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      loadNearbyAtCoords(pos.coords.latitude, pos.coords.longitude, '目前位置');
+    },
+    (err) => {
+      state.nearbyLoading = false;
+      if (!silent) {
+        state.nearbyError =
+          err.code === 1
+            ? '未允許定位權限，請於瀏覽器設定允許位置存取，或點選下方地區試睇。'
+            : '暫時未能取得 GPS 位置（請確保於 HTTPS 或 localhost 開啟），亦可點選下方地區試睇。';
+      }
+      els.nearbySubtitle.textContent = '顯示附近 1 公里內的九巴／龍運車站及港鐵站';
+      renderNearbyStops();
+    },
+    { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+  );
+}
+
+async function fetchNearbyStopEta(stop) {
+  if (!state.nearbyEtaCache.has(stop.id)) {
+    state.nearbyEtaCache.set(stop.id, { loading: true, error: null, data: null });
+    renderNearbyStops();
+  }
+
+  try {
+    if (stop.kind === 'kmb_stop') {
+      const routes = await fetchKmbStopEta(stop.stopId);
+      state.nearbyEtaCache.set(stop.id, { loading: false, error: null, data: routes });
+    } else if (stop.kind === 'mtr_station') {
+      const results = await Promise.all(
+        stop.lines.map(async (lineCode) => ({
+          line: lineCode,
+          schedule: await fetchMtrSchedule(lineCode, stop.sta),
+        }))
+      );
+      state.nearbyEtaCache.set(stop.id, { loading: false, error: null, data: results });
+    }
+  } catch (err) {
+    state.nearbyEtaCache.set(stop.id, { loading: false, error: err.message || '查詢失敗', data: null });
+  }
+  if (state.activeTab === 'bookmarks') {
+    renderNearbyStops();
+  }
+}
+
+async function refreshExpandedNearbyStops() {
+  if (state.nearbyExpanded.size === 0) return;
+  const targets = state.nearbyStops.filter((s) => state.nearbyExpanded.has(s.id));
+  await Promise.all(targets.map((s) => fetchNearbyStopEta(s)));
+}
+
+function renderNearbyStops() {
+  if (state.nearbyLoading) {
+    els.nearbyList.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
+    return;
+  }
+
+  if (!state.nearbyCoords) {
+    const presetBtns = HK_PRESET_LOCATIONS.map(
+      (p) => `<button class="chip-btn" data-preset-loc="${p.lat},${p.lng},${esc(p.label)}">${esc(p.label)}</button>`
+    ).join('');
+    els.nearbyList.innerHTML = `
+      <div class="empty-state">
+        <div class="empty-icon">📍</div>
+        <h3>開啟定位，即睇 1 公里內車站</h3>
+        <p>${state.nearbyError ? esc(state.nearbyError) : '按下方按鈕獲取你嘅 GPS 位置，即刻按距離列出 1 公里內嘅九巴／龍運車站同港鐵站實時到站時間。'}</p>
+        <div class="empty-actions">
+          <button class="btn-primary" id="btn-nearby-enable">📍 立即定位（1 公里內）</button>
+        </div>
+        <div class="nearby-preset-row">
+          <span class="nearby-preset-label">或試睇地區：</span>
+          ${presetBtns}
+        </div>
+      </div>
+    `;
+    document.getElementById('btn-nearby-enable')?.addEventListener('click', () => requestNearbyLocation(false));
+    return;
+  }
+
+  const filtered = state.nearbyStops.filter(
+    (s) => state.nearbyTypeFilter === 'ALL' || s.kind === state.nearbyTypeFilter
+  );
+
+  if (filtered.length === 0) {
+    const presetBtns = HK_PRESET_LOCATIONS.map(
+      (p) => `<button class="chip-btn" data-preset-loc="${p.lat},${p.lng},${esc(p.label)}">${esc(p.label)}</button>`
+    ).join('');
+    els.nearbyList.innerHTML = `
+      <div class="empty-state">
+        <h3>此範圍內未找到符合車站</h3>
+        <p>可切換至 1km 範圍或改睇全部類型；若你在海外測試，可點選香港地區試睇：</p>
+        <div class="nearby-preset-row">${presetBtns}</div>
+      </div>
+    `;
+    return;
+  }
+
+  const slice = filtered.slice(0, state.nearbyVisibleCount);
+  const cardsHtml = slice
+    .map((stop) => {
+      const expanded = state.nearbyExpanded.has(stop.id);
+      const cache = state.nearbyEtaCache.get(stop.id);
+
+      let drawerHtml = '';
+      if (expanded) {
+        if (!cache || cache.loading) {
+          drawerHtml = '<div class="stop-eta-drawer nearby-drawer"><div class="eta-empty">查詢實時到站中...</div></div>';
+        } else if (cache.error) {
+          drawerHtml = `<div class="stop-eta-drawer nearby-drawer"><div class="eta-empty">查詢失敗：${esc(cache.error)}</div></div>`;
+        } else if (stop.kind === 'kmb_stop') {
+          const routes = cache.data || [];
+          if (routes.length === 0) {
+            drawerHtml = '<div class="stop-eta-drawer nearby-drawer"><div class="eta-empty">此站暫無未來 60 分鐘班次（或非服務時間）</div></div>';
+          } else {
+            const rowsHtml = routes
+              .map((r) => {
+                const bmId = makeBookmarkId({
+                  kind: 'bus',
+                  operator: 'KMB',
+                  route: r.route,
+                  bound: r.bound,
+                  serviceType: r.serviceType,
+                  stopId: stop.stopId,
+                  seq: r.seq,
+                });
+                const starred = isBookmarked(bmId);
+                const first = r.etas[0];
+                const nextMins = r.etas
+                  .slice(1)
+                  .map((e) => (e.minutes != null ? `${e.minutes}分` : ''))
+                  .filter(Boolean)
+                  .join(' / ');
+                return `
+                  <div class="nearby-route-row">
+                    <div class="nearby-route-left">
+                      <span class="nearby-route-num op-KMB">${esc(r.route)}</span>
+                      <div style="min-width:0;">
+                        <div class="nearby-route-dest">往 ${esc(r.destZh)}</div>
+                        <div class="eta-clock">${first?.isScheduled ? '原定班次' : first?.minutes != null ? 'GPS 實時' : esc(first?.remark || '暫無班次')}</div>
+                      </div>
+                    </div>
+                    <div class="nearby-route-etas">
+                      <div class="nearby-eta-vals">
+                        <div class="nearby-eta-primary ${minClass(first?.minutes)}">${esc(formatMinText(first?.minutes))}</div>
+                        ${nextMins ? `<div class="nearby-eta-next">下班 ${esc(nextMins)}</div>` : ''}
+                      </div>
+                      <button
+                        class="star-btn ${starred ? 'starred' : ''}"
+                        data-nearby-star-bus="${esc(stop.id)}|${esc(r.key)}"
+                        title="${starred ? '取消收藏' : '加入常用收藏'}"
+                      >${starred ? '★' : '☆'}</button>
+                    </div>
+                  </div>
+                `;
+              })
+              .join('');
+            drawerHtml = `<div class="stop-eta-drawer nearby-drawer"><div class="nearby-route-list">${rowsHtml}</div></div>`;
+          }
+        } else if (stop.kind === 'mtr_station') {
+          const lineResults = cache.data || [];
+          const blocks = lineResults
+            .map(({ line, schedule }) => {
+              const lineInfo = MTR_LINE_MAP[line];
+              const bmId = makeBookmarkId({ kind: 'mtr', line, sta: stop.sta });
+              const starred = isBookmarked(bmId);
+              const renderDir = (title, trains) => {
+                if (!trains || trains.length === 0) return '';
+                const items = trains
+                  .slice(0, 2)
+                  .map(
+                    (t) => `
+                    <div class="mtr-bm-mini-row">
+                      <span>往 <strong>${esc(getStationName(t.dest))}</strong> <span class="eta-clock">(${esc(t.plat)}號月台)</span></span>
+                      <strong class="${minClass(t.ttnt)}">${esc(formatMinText(t.ttnt))}</strong>
+                    </div>`
+                  )
+                  .join('');
+                return `<div class="mtr-bm-dir-col"><div class="mtr-bm-dir-title">${esc(title)}</div>${items}</div>`;
+              };
+              const body = !schedule.ok
+                ? `<div class="eta-empty">${esc(schedule.message)}</div>`
+                : `<div class="mtr-bm-dirs">${renderDir(lineInfo.upLabel, schedule.up)}${renderDir(lineInfo.downLabel, schedule.down)}</div>`;
+              return `
+                <div style="margin-bottom:10px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+                    <span class="op-badge" style="background:${lineInfo.color};color:#fff;">${esc(lineInfo.nameZh)}</span>
+                    <button
+                      class="chip-btn ${starred ? 'active' : ''}"
+                      data-nearby-star-mtr="${esc(line)}|${esc(stop.sta)}"
+                    >${starred ? '★ 已收藏' : '☆ 收藏此綫'}</button>
+                  </div>
+                  ${body}
+                </div>
+              `;
+            })
+            .join('');
+          drawerHtml = `<div class="stop-eta-drawer nearby-drawer">${blocks}</div>`;
+        }
+      }
+
+      if (stop.kind === 'mtr_station') {
+        const badges = stop.lines
+          .map((lc) => {
+            const info = MTR_LINE_MAP[lc];
+            return `<span class="nearby-mtr-badge" style="background:${info.color};">${esc(info.nameZh)}</span>`;
+          })
+          .join('');
+        return `
+          <div class="stop-card ${expanded ? 'expanded' : ''}" data-nearby-card="${esc(stop.id)}">
+            <div class="stop-row" data-toggle-nearby="${esc(stop.id)}">
+              <span class="stop-seq" style="background:#7c3aed;color:#fff;border-color:#7c3aed;">鐵</span>
+              <div class="stop-name-wrap">
+                <div class="stop-name">
+                  ${esc(stop.nameZh)}
+                  <span class="dist-tag">${esc(formatDist(stop.dist))}</span>
+                </div>
+                <div class="nearby-mtr-lines">${badges}</div>
+              </div>
+              <span class="eta-clock">${expanded ? '▲' : '▼'}</span>
+            </div>
+            ${drawerHtml}
+          </div>
+        `;
+      }
+
+      return `
+        <div class="stop-card ${expanded ? 'expanded' : ''}" data-nearby-card="${esc(stop.id)}">
+          <div class="stop-row" data-toggle-nearby="${esc(stop.id)}">
+            <span class="stop-seq" style="background:var(--kmb);color:#fff;border-color:var(--kmb);">巴</span>
+            <div class="stop-name-wrap">
+              <div class="stop-name">
+                ${esc(stop.nameZh)}
+                <span class="dist-tag">${esc(formatDist(stop.dist))}</span>
+              </div>
+              ${stop.nameEn ? `<div class="stop-sub">${esc(stop.nameEn)}</div>` : ''}
+            </div>
+            <span class="eta-clock">${expanded ? '▲' : '▼'}</span>
+          </div>
+          ${drawerHtml}
+        </div>
+      `;
+    })
+    .join('');
+
+  const moreBtn =
+    filtered.length > state.nearbyVisibleCount
+      ? `<button class="load-more-btn" id="btn-nearby-more">顯示更多 1 公里內車站（尚餘 ${filtered.length - state.nearbyVisibleCount} 個）</button>`
+      : '';
+
+  els.nearbyList.innerHTML = cardsHtml + moreBtn;
+
+  document.getElementById('btn-nearby-more')?.addEventListener('click', () => {
+    state.nearbyVisibleCount += 20;
+    renderNearbyStops();
+  });
 }
 
 // =========================
@@ -941,7 +1280,7 @@ async function refreshCurrentView() {
   els.refreshCountdown.textContent = '30s';
   try {
     if (state.activeTab === 'bookmarks') {
-      await refreshBookmarksEta();
+      await Promise.all([refreshBookmarksEta(), refreshExpandedNearbyStops()]);
     } else if (state.activeTab === 'bus' && state.selectedRoute) {
       await refreshExpandedBusStops();
     } else if (state.activeTab === 'mtr' && state.selectedMtr) {
@@ -1013,6 +1352,93 @@ function bindEvents() {
         updateBookmarkNote(id, next);
         renderBookmarks();
       }
+    }
+  });
+
+  // Nearby 1km interactions
+  els.btnNearbyLocate.addEventListener('click', () => requestNearbyLocation(false));
+
+  els.nearbyTypeFilters.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-nearby-type]');
+    if (!btn) return;
+    state.nearbyTypeFilter = btn.dataset.nearbyType;
+    state.nearbyVisibleCount = 15;
+    els.nearbyTypeFilters.querySelectorAll('.filter-pill').forEach((p) => p.classList.toggle('active', p === btn));
+    renderNearbyStops();
+  });
+
+  els.nearbyRadiusGroup.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-radius]');
+    if (!btn) return;
+    const nextRadius = Number(btn.dataset.radius);
+    if (nextRadius === state.nearbyRadius) return;
+    state.nearbyRadius = nextRadius;
+    els.nearbyRadiusGroup.querySelectorAll('.radius-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    if (state.nearbyCoords) {
+      loadNearbyAtCoords(state.nearbyCoords.lat, state.nearbyCoords.lng, state.nearbyCoords.label);
+    }
+  });
+
+  els.nearbyList.addEventListener('click', (e) => {
+    const presetBtn = e.target.closest('[data-preset-loc]');
+    if (presetBtn) {
+      const [lat, lng, label] = presetBtn.dataset.presetLoc.split(',');
+      loadNearbyAtCoords(parseFloat(lat), parseFloat(lng), label);
+      return;
+    }
+
+    const starBus = e.target.closest('[data-nearby-star-bus]');
+    if (starBus) {
+      e.stopPropagation();
+      const [stopKey, routeKey] = starBus.dataset.nearbyStarBus.split('|');
+      const stop = state.nearbyStops.find((s) => s.id === stopKey);
+      const cache = state.nearbyEtaCache.get(stopKey);
+      const route = cache?.data?.find((r) => r.key === routeKey);
+      if (!stop || !route) return;
+      const res = toggleBookmark({
+        kind: 'bus',
+        operator: 'KMB',
+        operatorLabel: route.operatorLabel,
+        route: route.route,
+        routeId: null,
+        bound: route.bound,
+        serviceType: route.serviceType,
+        origZh: '',
+        destZh: route.destZh,
+        stopId: stop.stopId,
+        stopNameZh: stop.nameZh,
+        seq: route.seq,
+      });
+      renderBookmarks();
+      refreshBookmarksEta();
+      renderNearbyStops();
+      showToast(res.added ? `已收藏 ${route.route}（${stop.nameZh}）` : '已取消收藏');
+      return;
+    }
+
+    const starMtr = e.target.closest('[data-nearby-star-mtr]');
+    if (starMtr) {
+      e.stopPropagation();
+      const [line, sta] = starMtr.dataset.nearbyStarMtr.split('|');
+      const res = toggleBookmark({ kind: 'mtr', line, sta });
+      renderBookmarks();
+      refreshBookmarksEta();
+      renderNearbyStops();
+      showToast(res.added ? `已收藏 ${getStationName(sta)}站` : '已取消收藏');
+      return;
+    }
+
+    const row = e.target.closest('[data-toggle-nearby]');
+    if (!row) return;
+    const stopId = row.dataset.toggleNearby;
+    const stop = state.nearbyStops.find((s) => s.id === stopId);
+    if (!stop) return;
+    if (state.nearbyExpanded.has(stopId)) {
+      state.nearbyExpanded.delete(stopId);
+      renderNearbyStops();
+    } else {
+      state.nearbyExpanded.add(stopId);
+      fetchNearbyStopEta(stop);
     }
   });
 
@@ -1181,10 +1607,21 @@ function init() {
   registerSW();
   updateBookmarkBadge();
 
-  // If user has bookmarks, start on Bookmarks; otherwise start on Bus search for instant action!
-  const hasBookmarks = getBookmarks().length > 0;
-  switchTab(hasBookmarks ? 'bookmarks' : 'bus');
+  // Always start on Home (Bookmarks + Nearby 1km Stops)
+  switchTab('bookmarks');
   startAutoRefreshTimer();
+
+  // Auto-locate nearby 1km stops immediately if location permission is already granted
+  if (navigator.permissions?.query) {
+    navigator.permissions
+      .query({ name: 'geolocation' })
+      .then((status) => {
+        if (status.state === 'granted') {
+          requestNearbyLocation(true);
+        }
+      })
+      .catch(() => {});
+  }
 }
 
 init();

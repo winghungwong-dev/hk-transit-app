@@ -5,6 +5,8 @@
 // - NLB:       https://rt.data.gov.hk/v2/transport/nlb/...
 // - MTR:       https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php
 
+import { MTR_STATIONS, MTR_STATION_LINES } from './mtr-data.js';
+
 const KMB_BASE = 'https://data.etabus.gov.hk/v1/transport/kmb';
 const CTB_BASE = 'https://rt.data.gov.hk/v2/transport/citybus';
 const NLB_BASE = 'https://rt.data.gov.hk/v2/transport/nlb';
@@ -421,6 +423,121 @@ export async function fetchBusEta({ operator, route, routeId, bound, serviceType
   }
 
   return [];
+}
+
+/**
+ * Fetch ALL routes arriving at a single KMB/LWB stop in one call
+ * Returns grouped array: [{ operator, operatorLabel, route, bound, serviceType, seq, destZh, etas }]
+ */
+export async function fetchKmbStopEta(stopId) {
+  const json = await fetchJson(`${KMB_BASE}/stop-eta/${encodeURIComponent(stopId)}`);
+  const groups = new Map();
+
+  for (const r of json.data || []) {
+    const key = `${r.route}:${r.dir}:${r.service_type}:${r.seq}`;
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        operator: 'KMB',
+        operatorLabel: r.co === 'LWB' ? '龍運' : '九巴',
+        route: r.route,
+        bound: r.dir,
+        serviceType: String(r.service_type || '1'),
+        seq: Number(r.seq),
+        destZh: r.dest_tc || r.dest_en || '',
+        etas: [],
+      });
+    }
+    const parsed = calcEtaMinutes(r.eta);
+    const rmk = r.rmk_tc || '';
+    if (parsed || rmk) {
+      groups.get(key).etas.push({
+        etaSeq: Number(r.eta_seq || 99),
+        minutes: parsed ? parsed.minutes : null,
+        clock: parsed ? parsed.clock : null,
+        remark: rmk,
+        isScheduled: rmk.includes('原定') || rmk.includes('預定'),
+      });
+    }
+  }
+
+  const list = Array.from(groups.values()).map((g) => {
+    g.etas.sort((a, b) => a.etaSeq - b.etaSeq);
+    g.etas = g.etas.slice(0, 3);
+    return g;
+  });
+
+  // Sort: routes with an actual imminent ETA first, then naturally by route number
+  list.sort((a, b) => {
+    const aHas = a.etas.some((e) => e.minutes != null) ? 0 : 1;
+    const bHas = b.etas.some((e) => e.minutes != null) ? 0 : 1;
+    if (aHas !== bHas) return aHas - bHas;
+    return a.route.localeCompare(b.route, undefined, { numeric: true });
+  });
+
+  return list;
+}
+
+function haversineMeters(lat1, lng1, lat2, lng2) {
+  const R = 6371000;
+  const toRad = (d) => (d * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+/**
+ * Find all KMB/LWB bus stops and MTR stations within radiusMeters (default 1000m)
+ */
+export async function findNearbyStops(lat, lng, radiusMeters = 1000) {
+  const kmbMap = await getKmbStopMap();
+  const nearby = [];
+
+  // 1. All KMB / LWB stops
+  for (const s of kmbMap.values()) {
+    if (!Number.isFinite(s.lat) || !Number.isFinite(s.lng)) continue;
+    // Fast bounding-box pre-filter (~0.011 deg ≈ 1.2km)
+    if (Math.abs(s.lat - lat) > 0.015 || Math.abs(s.lng - lng) > 0.015) continue;
+    const dist = haversineMeters(lat, lng, s.lat, s.lng);
+    if (dist <= radiusMeters) {
+      nearby.push({
+        id: `KMB_STOP:${s.id}`,
+        kind: 'kmb_stop',
+        stopId: s.id,
+        nameZh: s.nameZh,
+        nameEn: s.nameEn,
+        lat: s.lat,
+        lng: s.lng,
+        dist,
+      });
+    }
+  }
+
+  // 2. All MTR stations
+  for (const [code, info] of Object.entries(MTR_STATIONS)) {
+    if (!Number.isFinite(info.lat) || !Number.isFinite(info.lng)) continue;
+    if (Math.abs(info.lat - lat) > 0.015 || Math.abs(info.lng - lng) > 0.015) continue;
+    const dist = haversineMeters(lat, lng, info.lat, info.lng);
+    if (dist <= radiusMeters) {
+      nearby.push({
+        id: `MTR_STA:${code}`,
+        kind: 'mtr_station',
+        sta: code,
+        lines: MTR_STATION_LINES[code] || [],
+        nameZh: `${info.zh}站`,
+        nameEn: info.en,
+        lat: info.lat,
+        lng: info.lng,
+        dist,
+      });
+    }
+  }
+
+  nearby.sort((a, b) => a.dist - b.dist);
+  return nearby;
 }
 
 /**

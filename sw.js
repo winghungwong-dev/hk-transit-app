@@ -1,4 +1,4 @@
-const CACHE_NAME = 'hk-transit-shell-v2';
+const CACHE_NAME = 'hk-transit-shell-v3';
 const SHELL_ASSETS = [
   './',
   './index.html',
