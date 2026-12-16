@@ -50,11 +50,16 @@
 html, body {
   margin: 0;
   padding: 0;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: clip;
   background: var(--bg);
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "PingFang HK", "PingFang TC", "Noto Sans TC", "Segoe UI", Roboto, sans-serif;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
 }
 
 button, input, textarea {
@@ -62,17 +67,23 @@ button, input, textarea {
   color: inherit;
 }
 
+button {
+  touch-action: manipulation;
+}
+
 .hidden {
   display: none !important;
 }
 
 .app-shell {
+  width: 100%;
   min-height: 100dvh;
   max-width: 760px;
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  padding-bottom: calc(var(--nav-h) + env(safe-area-inset-bottom, 0px) + 12px);
+  overflow-x: clip;
+  padding-bottom: calc(var(--nav-h) + env(safe-area-inset-bottom, 0px) + 16px);
 }
 
 /* Header */
@@ -80,7 +91,7 @@ button, input, textarea {
   position: sticky;
   top: 0;
   z-index: 30;
-  background: color-mix(in srgb, var(--bg) 88%, transparent);
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
   border-bottom: 1px solid var(--border);
@@ -88,65 +99,80 @@ button, input, textarea {
 }
 
 .topbar-inner {
-  height: var(--header-h);
-  padding: 0 16px;
+  min-height: var(--header-h);
+  padding: 8px max(12px, env(safe-area-inset-right, 0px)) 8px max(12px, env(safe-area-inset-left, 0px));
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+
+.brand > div {
+  min-width: 0;
+  flex: 1;
 }
 
 .brand-icon {
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   border-radius: 9px;
+  flex-shrink: 0;
 }
 
 .brand-title {
   margin: 0;
-  font-size: 1.04rem;
+  font-size: clamp(0.92rem, 3.8vw, 1.06rem);
   font-weight: 800;
   letter-spacing: -0.01em;
   line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .brand-by {
-  font-size: 0.74rem;
+  font-size: clamp(0.68rem, 2.8vw, 0.76rem);
   font-weight: 600;
   color: var(--text-muted);
   white-space: nowrap;
 }
 
 .brand-sub {
-  margin: 0;
-  font-size: 0.74rem;
+  margin: 1px 0 0;
+  font-size: 0.72rem;
   color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .topbar-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .icon-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
   border: 1px solid var(--border);
   background: var(--bg-card);
   color: var(--text);
   border-radius: 999px;
-  min-width: 38px;
-  height: 38px;
-  padding: 0 10px;
+  min-width: 36px;
+  height: 36px;
+  padding: 0 9px;
   cursor: pointer;
   transition: transform 0.12s ease, background 0.15s ease;
 }
@@ -175,7 +201,9 @@ button, input, textarea {
 /* Main Content */
 .main-content {
   flex: 1;
-  padding: 14px 14px 20px;
+  width: 100%;
+  min-width: 0;
+  padding: 12px max(12px, env(safe-area-inset-right, 0px)) 20px max(12px, env(safe-area-inset-left, 0px));
 }
 
 .view {
@@ -190,20 +218,27 @@ button, input, textarea {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 14px;
+  gap: 8px;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+
+.section-header > div:first-child {
+  min-width: 0;
+  flex: 1 1 180px;
 }
 
 .section-title {
   margin: 0;
-  font-size: 1.25rem;
+  font-size: clamp(1.08rem, 4.5vw, 1.25rem);
   font-weight: 800;
 }
 
 .section-hint {
   margin: 2px 0 0;
-  font-size: 0.8rem;
+  font-size: 0.78rem;
   color: var(--text-muted);
+  word-break: break-word;
 }
 
 .chip-btn {
@@ -259,7 +294,7 @@ button, input, textarea {
   border: 1px solid var(--border);
   background: var(--bg-card);
   color: var(--text);
-  font-size: 0.96rem;
+  font-size: 16px; /* Prevents iOS Safari auto-zoom on focus */
   outline: none;
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
@@ -605,7 +640,7 @@ button, input, textarea {
 
 .stop-eta-drawer {
   border-top: 1px solid var(--border);
-  padding: 10px 14px 12px 52px;
+  padding: 10px 12px 12px clamp(14px, 5vw, 48px);
   background: color-mix(in srgb, var(--bg) 42%, var(--bg-card));
 }
 
@@ -795,15 +830,14 @@ button, input, textarea {
 }
 
 .bm-eta-strip {
-  display: flex;
-  gap: 8px;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
 }
 
 .bm-eta-box {
-  flex: 1;
-  min-width: 92px;
-  padding: 8px 10px;
+  min-width: 0;
+  padding: 8px 8px;
   border-radius: 10px;
   background: var(--bg-card);
   border: 1px solid var(--border);
@@ -817,10 +851,11 @@ button, input, textarea {
 }
 
 .bm-eta-box .big {
-  font-size: 1.2rem;
+  font-size: clamp(0.95rem, 3.8vw, 1.18rem);
   font-weight: 900;
   font-variant-numeric: tabular-nums;
   line-height: 1.15;
+  white-space: nowrap;
 }
 
 .bm-eta-box .big.soon { color: var(--green); }
@@ -865,8 +900,8 @@ button, input, textarea {
 
 .mtr-station-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
-  gap: 9px;
+  grid-template-columns: repeat(auto-fill, minmax(min(144px, 44%), 1fr));
+  gap: 8px;
 }
 
 .mtr-station-card {
@@ -979,8 +1014,8 @@ button, input, textarea {
 
 .mtr-bm-dirs {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: 8px;
 }
 
 .mtr-bm-dir-col {
@@ -1100,11 +1135,11 @@ button, input, textarea {
   z-index: 40;
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  background: color-mix(in srgb, var(--bg-elev) 92%, transparent);
+  background: color-mix(in srgb, var(--bg-elev) 94%, transparent);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   border-top: 1px solid var(--border);
-  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
 }
 
 .nav-item {
@@ -1211,15 +1246,86 @@ button, input, textarea {
   bottom: calc(var(--nav-h) + env(safe-area-inset-bottom, 0px) + 16px);
   transform: translateX(-50%);
   z-index: 70;
+  max-width: calc(100vw - 24px);
   background: #0f172a;
   color: #f8fafc;
   border: 1px solid rgba(255, 255, 255, 0.14);
   padding: 10px 16px;
   border-radius: 999px;
-  font-size: 0.86rem;
+  font-size: 0.84rem;
   font-weight: 700;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-  white-space: nowrap;
+  text-align: center;
+  white-space: normal;
+  word-break: break-word;
+}
+
+.chip-btn:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+/* Extra-narrow phone adjustments (e.g. foldable cover / iPhone Duo / SE) */
+@media (max-width: 390px) {
+  .topbar-inner {
+    gap: 6px;
+  }
+  .brand-icon {
+    width: 28px;
+    height: 28px;
+  }
+  .brand-by {
+    display: block;
+    font-size: 0.68rem;
+  }
+  .brand-sub {
+    display: none;
+  }
+  .icon-btn {
+    min-width: 34px;
+    height: 34px;
+    padding: 0 7px;
+  }
+  .bm-head {
+    padding: 11px 11px 9px;
+    gap: 6px;
+  }
+  .bm-route-pill {
+    min-width: 50px;
+    font-size: 1rem;
+    padding: 5px 6px;
+  }
+  .bm-body {
+    padding: 9px 10px 11px;
+  }
+  .bm-eta-box .meta {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+  .nearby-route-row {
+    padding: 7px 8px;
+    gap: 6px;
+  }
+  .nearby-route-num {
+    min-width: 42px;
+    font-size: 0.88rem;
+  }
+  .star-btn {
+    width: 32px;
+    height: 32px;
+    font-size: 1.2rem;
+  }
+  .detail-header {
+    flex-wrap: wrap;
+  }
+}
+
+/* Larger phones (iPhone Pro Max / Plus) & tablets */
+@media (min-width: 430px) {
+  .main-content {
+    padding: 16px max(16px, env(safe-area-inset-right, 0px)) 24px max(16px, env(safe-area-inset-left, 0px));
+  }
 }
 
 /* Nearby 1km Section */

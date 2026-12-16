@@ -1,4 +1,4 @@
-import { MTR_LINES, MTR_LINE_MAP, MTR_STATIONS, getStationName, getStationEn } from './mtr-data.js?v=4';
+import { MTR_LINES, MTR_LINE_MAP, MTR_STATIONS, getStationName, getStationEn } from './mtr-data.js?v=5';
 import {
   loadAllBusRoutes,
   fetchRouteStops,
@@ -6,7 +6,7 @@ import {
   fetchKmbStopEta,
   findNearbyStops,
   fetchMtrSchedule,
-} from './api.js?v=4';
+} from './api.js?v=5';
 import {
   getBookmarks,
   makeBookmarkId,
@@ -19,7 +19,7 @@ import {
   importBookmarksJson,
   getSavedTheme,
   saveTheme,
-} from './storage.js?v=4';
+} from './storage.js?v=5';
 
 // App State
 const state = {
@@ -429,34 +429,117 @@ async function loadNearbyAtCoords(lat, lng, label = '目前位置') {
   }
 }
 
-function requestNearbyLocation(silent = false) {
+function queryPositionOnce(options, hardTimeoutMs) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const watchdog = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject({ code: 3, message: '定位逾時' });
+    }, hardTimeoutMs);
+
+    try {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(watchdog);
+          resolve(pos);
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(watchdog);
+          reject(err);
+        },
+        options
+      );
+    } catch (err) {
+      if (!settled) {
+        settled = true;
+        clearTimeout(watchdog);
+        reject(err);
+      }
+    }
+  });
+}
+
+/**
+ * Reliable two-stage GPS lookup for iOS Safari / PWA:
+ * 1) Fast Wi-Fi/Cell/cached lock (< 1s indoors)
+ * 2) High-accuracy GPS fallback if fast lock times out
+ * Protected by hard JS watchdog timers so iOS Safari never hangs silently.
+ */
+async function getCurrentPositionSafe() {
   if (!navigator.geolocation) {
-    state.nearbyError = '此瀏覽器不支援 GPS 定位，可改用下方地區快速預覽。';
-    renderNearbyStops();
-    return;
+    throw { code: -1, message: '此瀏覽器不支援 GPS 定位' };
   }
+  if (!window.isSecureContext) {
+    throw { code: -2, message: 'GPS 定位需要 HTTPS 網址（請使用 GitHub Pages 網址開啟）' };
+  }
+  try {
+    return await queryPositionOnce(
+      { enableHighAccuracy: false, timeout: 5500, maximumAge: 60000 },
+      6500
+    );
+  } catch (err) {
+    // If permission explicitly denied, do not retry
+    if (err && err.code === 1) throw err;
+    // Fallback: try high accuracy / older cache
+    return await queryPositionOnce(
+      { enableHighAccuracy: true, timeout: 9000, maximumAge: 300000 },
+      10000
+    );
+  }
+}
+
+function formatGeoError(err) {
+  if (!err) return '定位失敗，請重試。';
+  if (err.code === -1 || err.code === -2) return err.message;
+  if (err.code === 1) {
+    return '未開啟定位權限：請到 iPhone「設定 → 私隱與保安 → 定位服務 → Safari 網站」設為「使用 App 期間」，然後再試。';
+  }
+  if (err.code === 2) {
+    return '暫時偵測唔到位置訊號（室內／地底訊號較弱），請行近窗邊再試，或點選下方地區試睇。';
+  }
+  if (err.code === 3) {
+    return 'GPS 定位逾時，請再按「📍 定位」重試，或點選下方地區試睇。';
+  }
+  return '未能取得位置，請重試或點選下方地區試睇。';
+}
+
+let nearbyGeoSeq = 0;
+
+async function requestNearbyLocation(silent = false) {
+  const reqId = ++nearbyGeoSeq;
   state.nearbyLoading = true;
   state.nearbyError = null;
-  els.nearbySubtitle.textContent = '正在取得 GPS 位置...';
+  els.btnNearbyLocate.disabled = true;
+  els.btnNearbyLocate.textContent = '定位中...';
+  els.nearbySubtitle.textContent = '正在取得位置...';
+  if (!silent) showToast('📍 正在定位中...');
   renderNearbyStops();
 
-  navigator.geolocation.getCurrentPosition(
-    (pos) => {
-      loadNearbyAtCoords(pos.coords.latitude, pos.coords.longitude, '目前位置');
-    },
-    (err) => {
-      state.nearbyLoading = false;
-      if (!silent) {
-        state.nearbyError =
-          err.code === 1
-            ? '未允許定位權限，請於瀏覽器設定允許位置存取，或點選下方地區試睇。'
-            : '暫時未能取得 GPS 位置（請確保於 HTTPS 或 localhost 開啟），亦可點選下方地區試睇。';
-      }
-      els.nearbySubtitle.textContent = '顯示附近 1 公里內的九巴／龍運車站及港鐵站';
-      renderNearbyStops();
-    },
-    { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
-  );
+  try {
+    const pos = await getCurrentPositionSafe();
+    if (reqId !== nearbyGeoSeq) return;
+    await loadNearbyAtCoords(pos.coords.latitude, pos.coords.longitude, '目前位置');
+  } catch (err) {
+    if (reqId !== nearbyGeoSeq) return;
+    state.nearbyLoading = false;
+    const msg = formatGeoError(err);
+    if (!silent) {
+      state.nearbyError = msg;
+      showToast(err?.code === 1 ? '請允許瀏覽器定位權限' : '定位逾時，請再試或揀地區');
+    }
+    els.nearbySubtitle.textContent = '顯示附近 1 公里內的九巴／龍運車站及港鐵站';
+    renderNearbyStops();
+  } finally {
+    if (reqId === nearbyGeoSeq) {
+      els.btnNearbyLocate.disabled = false;
+      els.btnNearbyLocate.textContent = '📍 定位';
+    }
+  }
 }
 
 async function fetchNearbyStopEta(stop) {
@@ -1037,49 +1120,48 @@ async function refreshExpandedBusStops() {
   await Promise.all(stopsToUpdate.map((s) => fetchAndRenderStopEta(s)));
 }
 
-function locateNearestStopOnRoute() {
+async function locateNearestStopOnRoute() {
   if (!state.selectedRouteStops.length) return;
-  if (!navigator.geolocation) {
-    showToast('你的瀏覽器不支援 GPS 定位');
-    return;
-  }
-  showToast('正在定位最近車站...');
-  navigator.geolocation.getCurrentPosition(
-    (pos) => {
-      const { latitude, longitude } = pos.coords;
-      let bestStop = null;
-      let bestDist = Infinity;
-      state.nearestDistMap.clear();
+  els.btnNearestStop.disabled = true;
+  els.btnNearestStop.textContent = '定位中...';
+  showToast('📍 正在定位最近車站...');
 
-      for (const s of state.selectedRouteStops) {
-        if (Number.isFinite(s.lat) && Number.isFinite(s.lng)) {
-          const d = haversineMeters(latitude, longitude, s.lat, s.lng);
-          state.nearestDistMap.set(s.stopId, d);
-          if (d < bestDist) {
-            bestDist = d;
-            bestStop = s;
-          }
+  try {
+    const pos = await getCurrentPositionSafe();
+    const { latitude, longitude } = pos.coords;
+    let bestStop = null;
+    let bestDist = Infinity;
+    state.nearestDistMap.clear();
+
+    for (const s of state.selectedRouteStops) {
+      if (Number.isFinite(s.lat) && Number.isFinite(s.lng)) {
+        const d = haversineMeters(latitude, longitude, s.lat, s.lng);
+        state.nearestDistMap.set(s.stopId, d);
+        if (d < bestDist) {
+          bestDist = d;
+          bestStop = s;
         }
       }
+    }
 
-      if (bestStop) {
-        state.nearestStopId = bestStop.stopId;
-        const sKey = makeStopKey(bestStop);
-        state.expandedStops.add(sKey);
-        renderRouteStops();
-        fetchAndRenderStopEta(bestStop);
-        const card = els.busStopsList.querySelector(`[data-stop-key="${CSS.escape(sKey)}"]`);
-        card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        showToast(`最近車站：${bestStop.nameZh}（約 ${Math.round(bestDist)}m）`);
-      } else {
-        showToast('此路線車站暫無座標資料');
-      }
-    },
-    () => {
-      showToast('未能取得位置權限，請於瀏覽器允許定位');
-    },
-    { enableHighAccuracy: true, timeout: 8000 }
-  );
+    if (bestStop) {
+      state.nearestStopId = bestStop.stopId;
+      const sKey = makeStopKey(bestStop);
+      state.expandedStops.add(sKey);
+      renderRouteStops();
+      fetchAndRenderStopEta(bestStop);
+      const card = els.busStopsList.querySelector(`[data-stop-key="${CSS.escape(sKey)}"]`);
+      card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      showToast(`最近車站：${bestStop.nameZh}（約 ${formatDist(bestDist)}）`);
+    } else {
+      showToast('此路線車站暫無座標資料');
+    }
+  } catch (err) {
+    showToast(err?.code === 1 ? '請允許瀏覽器定位權限' : formatGeoError(err));
+  } finally {
+    els.btnNearestStop.disabled = false;
+    els.btnNearestStop.textContent = '📍 最近車站';
+  }
 }
 
 // =========================
