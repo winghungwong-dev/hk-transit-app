@@ -5,7 +5,7 @@
 // - NLB:       https://rt.data.gov.hk/v2/transport/nlb/...
 // - MTR:       https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php
 
-import { MTR_STATIONS, MTR_STATION_LINES } from './mtr-data.js';
+import { MTR_STATIONS, MTR_STATION_LINES } from './mtr-data.js?v=4';
 
 const KMB_BASE = 'https://data.etabus.gov.hk/v1/transport/kmb';
 const CTB_BASE = 'https://rt.data.gov.hk/v2/transport/citybus';

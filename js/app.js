@@ -1,4 +1,4 @@
-import { MTR_LINES, MTR_LINE_MAP, MTR_STATIONS, getStationName, getStationEn } from './mtr-data.js';
+import { MTR_LINES, MTR_LINE_MAP, MTR_STATIONS, getStationName, getStationEn } from './mtr-data.js?v=4';
 import {
   loadAllBusRoutes,
   fetchRouteStops,
@@ -6,7 +6,7 @@ import {
   fetchKmbStopEta,
   findNearbyStops,
   fetchMtrSchedule,
-} from './api.js';
+} from './api.js?v=4';
 import {
   getBookmarks,
   makeBookmarkId,
@@ -19,7 +19,7 @@ import {
   importBookmarksJson,
   getSavedTheme,
   saveTheme,
-} from './storage.js';
+} from './storage.js?v=4';
 
 // App State
 const state = {
