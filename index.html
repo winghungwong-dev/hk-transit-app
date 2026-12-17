@@ -7,11 +7,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="幾時到站 by doit4u.net" />
-  <title>幾時到站 by doit4u.net — 零廣告香港巴士及港鐵實時到站</title>
+  <title>幾時到站 by doit4u.net — 零廣告香港巴士、小巴及港鐵實時到站</title>
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=5" />
+  <link rel="stylesheet" href="./styles.css?v=10" />
 </head>
 <body>
   <div class="app-shell">
@@ -67,13 +67,14 @@
             </div>
             <button class="chip-btn" id="btn-nearby-locate" title="使用 GPS 定位附近車站">📍 定位</button>
           </div>
-          <div class="nearby-toolbar hidden" id="nearby-toolbar">
+          <div class="nearby-toolbar" id="nearby-toolbar">
             <div class="filter-row" id="nearby-type-filters">
               <button class="filter-pill active" data-nearby-type="ALL">全部</button>
               <button class="filter-pill" data-nearby-type="kmb_stop"><span class="dot dot-kmb"></span>九巴 / 龍運</button>
               <button class="filter-pill" data-nearby-type="mtr_station"><span class="dot dot-mtr"></span>港鐵</button>
             </div>
             <div class="radius-group" id="nearby-radius-group" aria-label="搜尋距離">
+              <button class="radius-btn" data-radius="100">100m</button>
               <button class="radius-btn" data-radius="300">300m</button>
               <button class="radius-btn" data-radius="500">500m</button>
               <button class="radius-btn active" data-radius="1000">1km</button>
@@ -94,7 +95,7 @@
             <input
               type="search"
               id="bus-search-input"
-              placeholder="搜尋路線編號或地點（如 1A、968、A21、尖沙咀）"
+              placeholder="搜尋巴士／小巴路線或地點（如 1A、968、A21、101M）"
               autocomplete="off"
               autocapitalize="characters"
               spellcheck="false"
@@ -102,10 +103,17 @@
             <button class="clear-btn hidden" id="bus-search-clear" aria-label="清除搜尋">&times;</button>
           </div>
           <div class="filter-row" id="bus-operator-filters" role="tablist">
-            <button class="filter-pill active" data-op="ALL">全部巴士</button>
+            <button class="filter-pill active" data-op="ALL">全部</button>
             <button class="filter-pill" data-op="KMB"><span class="dot dot-kmb"></span>九巴 / 龍運</button>
             <button class="filter-pill" data-op="CTB"><span class="dot dot-ctb"></span>城巴</button>
+            <button class="filter-pill" data-op="GMB"><span class="dot dot-gmb"></span>專線小巴</button>
             <button class="filter-pill" data-op="NLB"><span class="dot dot-nlb"></span>新大嶼山</button>
+          </div>
+          <div class="filter-row hidden" id="gmb-region-filters" role="tablist" aria-label="專線小巴地區">
+            <button class="filter-pill active" data-gmb-region="ALL">全港小巴</button>
+            <button class="filter-pill" data-gmb-region="HKI">港島</button>
+            <button class="filter-pill" data-gmb-region="KLN">九龍</button>
+            <button class="filter-pill" data-gmb-region="NT">新界</button>
           </div>
         </div>
 
@@ -166,7 +174,10 @@
               </svg>
               <span>返回</span>
             </button>
-            <button class="chip-btn" id="btn-mtr-bookmark">☆ 收藏車站</button>
+            <div class="detail-header-actions">
+              <a class="chip-btn maps-chip" id="btn-mtr-maps" href="#" target="_blank" rel="noopener noreferrer">🗺️ 導航</a>
+              <button class="chip-btn" id="btn-mtr-bookmark">☆ 收藏車站</button>
+            </div>
           </div>
           <div id="mtr-detail-meta" class="detail-meta"></div>
           <div id="mtr-schedule-content" class="mtr-schedule-wrap"></div>
@@ -191,7 +202,7 @@
           <path d="M9 18h5"></path>
           <circle cx="16" cy="18" r="2"></circle>
         </svg>
-        <span>巴士</span>
+        <span>巴士小巴</span>
       </button>
       <button class="nav-item" data-tab="mtr">
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
@@ -222,6 +233,6 @@
   <!-- Toast -->
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./js/app.js?v=5"></script>
+  <script type="module" src="./js/app.js?v=10"></script>
 </body>
 </html>

@@ -35,6 +35,9 @@ export function makeBookmarkId(item) {
   if (item.operator === 'NLB') {
     return `NLB:${item.routeId}:${item.stopId}`;
   }
+  if (item.operator === 'GMB') {
+    return `GMB:${item.routeId}:${item.routeSeq || item.bound || '1'}:${item.seq}:${item.stopId}`;
+  }
   return `${item.operator}:${item.route}:${item.stopId}`;
 }
 

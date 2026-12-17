@@ -3,14 +3,23 @@
 // - KMB & LWB: https://data.etabus.gov.hk/v1/transport/kmb/...
 // - Citybus:   https://rt.data.gov.hk/v2/transport/citybus/...
 // - NLB:       https://rt.data.gov.hk/v2/transport/nlb/...
+// - GMB:       https://data.etagmb.gov.hk/...
 // - MTR:       https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php
 
-import { MTR_STATIONS, MTR_STATION_LINES } from './mtr-data.js?v=5';
+import { MTR_STATIONS, MTR_STATION_LINES } from './mtr-data.js?v=10';
 
 const KMB_BASE = 'https://data.etabus.gov.hk/v1/transport/kmb';
+const KMB_WEB_BASE = 'https://search.kmb.hk/KMBWebSite/Function/FunctionRequest.ashx';
 const CTB_BASE = 'https://rt.data.gov.hk/v2/transport/citybus';
 const NLB_BASE = 'https://rt.data.gov.hk/v2/transport/nlb';
+const GMB_BASE = 'https://data.etagmb.gov.hk';
 const MTR_BASE = 'https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php';
+
+export const GMB_REGION_LABELS = {
+  HKI: '港島小巴',
+  KLN: '九龍小巴',
+  NT: '新界小巴',
+};
 
 const DAY_MS = 12 * 60 * 60 * 1000; // Refresh static route/stop caches every 12h
 
@@ -19,6 +28,10 @@ let kmbStopMapPromise = null;
 let kmbStopMapMem = null;
 const ctbStopMem = new Map();
 const ctbStopStoreKey = 'hk_transit_ctb_stops_v1';
+const gmbStopCoordMem = new Map();
+const gmbStopCoordStoreKey = 'hk_transit_gmb_stop_coords_v1';
+const kmbPoleMem = new Map();
+const kmbPoleStoreKey = 'hk_transit_kmb_poles_v1';
 
 // Load persisted CTB stop cache (small incremental dictionary)
 try {
@@ -28,6 +41,104 @@ try {
   }
 } catch {
   // Ignore corrupted cache
+}
+
+try {
+  const savedGmb = JSON.parse(localStorage.getItem(gmbStopCoordStoreKey) || '{}');
+  for (const [k, v] of Object.entries(savedGmb)) {
+    gmbStopCoordMem.set(k, v);
+  }
+} catch {
+  // Ignore corrupted cache
+}
+
+function persistGmbStopCoords() {
+  try {
+    if (gmbStopCoordMem.size > 1500) return;
+    localStorage.setItem(gmbStopCoordStoreKey, JSON.stringify(Object.fromEntries(gmbStopCoordMem.entries())));
+  } catch {
+    // Quota exceeded is harmless
+  }
+}
+
+try {
+  const savedPoles = JSON.parse(localStorage.getItem(kmbPoleStoreKey) || '{}');
+  for (const [k, v] of Object.entries(savedPoles)) {
+    kmbPoleMem.set(k, v);
+  }
+} catch {
+  // Ignore corrupted cache
+}
+
+function persistKmbPoles() {
+  try {
+    if (kmbPoleMem.size > 3000) return;
+    localStorage.setItem(kmbPoleStoreKey, JSON.stringify(Object.fromEntries(kmbPoleMem.entries())));
+  } catch {
+    // Quota exceeded is harmless
+  }
+}
+
+/**
+ * Fetch KMB/LWB physical pole codes (e.g. YL280, YL954, KT975), fares, and street locations
+ * from KMB's CORS-enabled search endpoint. Safe fallback to empty map on error.
+ */
+async function fetchKmbWebRouteStops(route, bound, serviceType = '1') {
+  try {
+    const bNum = bound === 'I' || bound === '2' ? '2' : '1';
+    const url = `${KMB_WEB_BASE}?action=getstops&route=${encodeURIComponent(route)}&bound=${bNum}&serviceType=${encodeURIComponent(serviceType)}`;
+    const json = await fetchJson(url, 8000);
+    const list = json.data?.routeStops || [];
+    const bySeq = new Map();
+    for (const s of list) {
+      const seq1 = Number(s.Seq) + 1;
+      const poleCode = extractPoleCode(s.CName || '', s.EName || '');
+      const rawFare = parseFloat(s.AirFare);
+      bySeq.set(seq1, {
+        poleCode,
+        locationZh: (s.CLocation || '').trim(),
+        fare: Number.isFinite(rawFare) && rawFare > 0 ? rawFare.toFixed(1) : null,
+      });
+    }
+    return bySeq;
+  } catch {
+    return new Map();
+  }
+}
+
+/**
+ * Resolve & cache physical pole code (e.g. YL280) for a single KMB stop using one of its passing routes
+ */
+export async function resolveKmbStopPole(stopId, route, bound, serviceType = '1', seq = null) {
+  if (kmbPoleMem.has(stopId)) return kmbPoleMem.get(stopId);
+  try {
+    const dir = bound === 'I' ? 'inbound' : 'outbound';
+    const [rsJson, webBySeq] = await Promise.all([
+      fetchJson(`${KMB_BASE}/route-stop/${encodeURIComponent(route)}/${dir}/${encodeURIComponent(serviceType)}`, 8000),
+      fetchKmbWebRouteStops(route, bound, serviceType),
+    ]);
+    let changed = false;
+    for (const item of rsJson.data || []) {
+      const w = webBySeq.get(Number(item.seq));
+      if (w && (w.poleCode || w.locationZh)) {
+        kmbPoleMem.set(item.stop, { poleCode: w.poleCode || null, locationZh: w.locationZh || '' });
+        changed = true;
+      }
+    }
+    if (changed) persistKmbPoles();
+    if (kmbPoleMem.has(stopId)) return kmbPoleMem.get(stopId);
+    if (seq != null && webBySeq.has(Number(seq))) {
+      const w = webBySeq.get(Number(seq));
+      return { poleCode: w.poleCode || null, locationZh: w.locationZh || '' };
+    }
+  } catch {
+    // Non-fatal
+  }
+  return null;
+}
+
+export function getCachedKmbPole(stopId) {
+  return kmbPoleMem.get(stopId) || null;
 }
 
 function persistCtbStops() {
@@ -97,11 +208,11 @@ export function calcEtaMinutes(isoOrHktString) {
 }
 
 /**
- * Load all bus routes across KMB/LWB, Citybus (CTB), and NLB
+ * Load all bus & green minibus routes across KMB/LWB, Citybus (CTB), NLB, and GMB
  * Returns unified route objects
  */
 export async function loadAllBusRoutes(onProgress) {
-  const results = { KMB: [], CTB: [], NLB: [], errors: [] };
+  const results = { KMB: [], CTB: [], NLB: [], GMB: [], errors: [] };
 
   const tasks = [
     loadKmbRoutes()
@@ -124,10 +235,17 @@ export async function loadAllBusRoutes(onProgress) {
         onProgress?.('NLB', list);
       })
       .catch((err) => results.errors.push(`嶼巴載入失敗: ${err.message}`)),
+
+    loadGmbRoutes()
+      .then((list) => {
+        results.GMB = list;
+        onProgress?.('GMB', list);
+      })
+      .catch((err) => results.errors.push(`小巴載入失敗: ${err.message}`)),
   ];
 
   await Promise.all(tasks);
-  return [...results.KMB, ...results.CTB, ...results.NLB];
+  return [...results.KMB, ...results.CTB, ...results.NLB, ...results.GMB];
 }
 
 export async function loadKmbRoutes() {
@@ -224,6 +342,131 @@ export async function loadNlbRoutes() {
   return list;
 }
 
+export async function loadGmbRoutes() {
+  const cacheKey = 'hk_transit_gmb_routes_v1';
+  const cached = readCache(cacheKey);
+  if (cached) return cached;
+
+  const json = await fetchJson(`${GMB_BASE}/route`);
+  const regions = json.data?.routes || {};
+  const list = [];
+
+  for (const region of ['HKI', 'KLN', 'NT']) {
+    const codes = regions[region] || [];
+    const regionZh = GMB_REGION_LABELS[region] || '專線小巴';
+    for (const code of codes) {
+      list.push({
+        key: `GMB:${region}:${code}`,
+        operator: 'GMB',
+        operatorLabel: regionZh,
+        region,
+        route: String(code),
+        bound: '1',
+        serviceType: '1',
+        origZh: region === 'HKI' ? '香港島' : region === 'KLN' ? '九龍' : '新界',
+        destZh: `${regionZh} ${code} 號線（點擊查看方向及車站）`,
+        origEn: region,
+        destEn: `Green Minibus ${code}`,
+      });
+    }
+  }
+
+  writeCache(cacheKey, list);
+  return list;
+}
+
+/**
+ * Fetch detailed GMB variants & directions for a region + route code
+ * Returns flattened array of selectable directions: [{ routeId, routeSeq, descriptionZh, origZh, destZh, origEn, destEn }]
+ */
+export async function fetchGmbRouteDirections(region, routeCode) {
+  const json = await fetchJson(
+    `${GMB_BASE}/route/${encodeURIComponent(region)}/${encodeURIComponent(routeCode)}`
+  );
+  const dirs = [];
+  for (const variant of json.data || []) {
+    const descZh = variant.description_tc || '';
+    for (const d of variant.directions || []) {
+      dirs.push({
+        routeId: String(variant.route_id),
+        routeSeq: String(d.route_seq),
+        descriptionZh: descZh,
+        origZh: d.orig_tc || d.orig_en || '',
+        destZh: d.dest_tc || d.dest_en || '',
+        origEn: d.orig_en || '',
+        destEn: d.dest_en || '',
+        remarksZh: d.remarks_tc || '',
+      });
+    }
+  }
+  return dirs;
+}
+
+/**
+ * Lazily resolve GPS coordinates for GMB stops (used when user taps Nearest Stop)
+ */
+export async function resolveGmbStopCoords(stops, concurrency = 8) {
+  const missing = stops.filter((s) => !gmbStopCoordMem.has(String(s.stopId)));
+  if (missing.length > 0) {
+    let cursor = 0;
+    async function worker() {
+      while (cursor < missing.length) {
+        const s = missing[cursor++];
+        try {
+          const json = await fetchJson(`${GMB_BASE}/stop/${encodeURIComponent(s.stopId)}`, 8000);
+          const wgs = json.data?.coordinates?.wgs84;
+          if (wgs && Number.isFinite(Number(wgs.latitude)) && Number.isFinite(Number(wgs.longitude))) {
+            gmbStopCoordMem.set(String(s.stopId), {
+              lat: Number(wgs.latitude),
+              lng: Number(wgs.longitude),
+            });
+          }
+        } catch {
+          // Ignore individual coordinate failure
+        }
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(concurrency, missing.length) }, () => worker()));
+    persistGmbStopCoords();
+  }
+
+  return stops.map((s) => {
+    const c = gmbStopCoordMem.get(String(s.stopId));
+    return c ? { ...s, lat: c.lat, lng: c.lng } : s;
+  });
+}
+
+/**
+ * Extract human-readable KMB pole code if embedded in stop name, e.g. "(MK110)" or "(KT215)"
+ */
+export function extractPoleCode(nameZh = '', nameEn = '') {
+  const m =
+    String(nameZh).match(/\(([A-Z]{1,3}\d{2,4}[A-Z]?)\)/i) ||
+    String(nameEn).match(/\(([A-Z]{1,3}\d{2,4}[A-Z]?)\)/i);
+  return m ? m[1].toUpperCase() : null;
+}
+
+/**
+ * Fetch WGS84 coordinates for a single GMB stop (cached in memory & localStorage)
+ */
+export async function fetchGmbStopCoord(stopId) {
+  const key = String(stopId);
+  if (gmbStopCoordMem.has(key)) return gmbStopCoordMem.get(key);
+  try {
+    const json = await fetchJson(`${GMB_BASE}/stop/${encodeURIComponent(key)}`, 8000);
+    const wgs = json.data?.coordinates?.wgs84;
+    if (wgs && Number.isFinite(Number(wgs.latitude)) && Number.isFinite(Number(wgs.longitude))) {
+      const coord = { lat: Number(wgs.latitude), lng: Number(wgs.longitude) };
+      gmbStopCoordMem.set(key, coord);
+      persistGmbStopCoords();
+      return coord;
+    }
+  } catch {
+    // Fallback gracefully
+  }
+  return null;
+}
+
 /**
  * Load master KMB stop dictionary (6,700+ stops) into memory (and optionally session/local cache)
  */
@@ -234,10 +477,13 @@ export async function getKmbStopMap() {
       .then((json) => {
         const map = new Map();
         for (const s of json.data || []) {
+          const nameZh = s.name_tc || s.name_en;
+          const nameEn = s.name_en || '';
           map.set(s.stop, {
             id: s.stop,
-            nameZh: s.name_tc || s.name_en,
-            nameEn: s.name_en || '',
+            poleCode: extractPoleCode(nameZh, nameEn),
+            nameZh,
+            nameEn,
             lat: parseFloat(s.lat),
             lng: parseFloat(s.long),
           });
@@ -259,21 +505,37 @@ export async function getKmbStopMap() {
 export async function fetchRouteStops(routeObj) {
   if (routeObj.operator === 'KMB') {
     const dir = routeObj.bound === 'I' ? 'inbound' : 'outbound';
-    const [rsJson, stopMap] = await Promise.all([
+    const [rsJson, stopMap, webBySeq] = await Promise.all([
       fetchJson(`${KMB_BASE}/route-stop/${encodeURIComponent(routeObj.route)}/${dir}/${encodeURIComponent(routeObj.serviceType)}`),
       getKmbStopMap(),
+      fetchKmbWebRouteStops(routeObj.route, routeObj.bound, routeObj.serviceType),
     ]);
-    return (rsJson.data || []).map((item) => {
+    let poleUpdated = false;
+    const stops = (rsJson.data || []).map((item) => {
       const info = stopMap.get(item.stop) || {};
+      const seqNum = Number(item.seq);
+      const webInfo = webBySeq.get(seqNum);
+      const cachedPole = kmbPoleMem.get(item.stop);
+      const poleCode = webInfo?.poleCode || cachedPole?.poleCode || info.poleCode || extractPoleCode(info.nameZh, info.nameEn);
+      const locationZh = webInfo?.locationZh || cachedPole?.locationZh || '';
+      if (webInfo && (webInfo.poleCode || webInfo.locationZh)) {
+        kmbPoleMem.set(item.stop, { poleCode: poleCode || null, locationZh });
+        poleUpdated = true;
+      }
       return {
-        seq: Number(item.seq),
+        seq: seqNum,
         stopId: item.stop,
+        poleCode: poleCode || null,
+        locationZh,
+        fare: webInfo?.fare || null,
         nameZh: info.nameZh || `車站 ${item.stop}`,
         nameEn: info.nameEn || '',
         lat: info.lat,
         lng: info.lng,
       };
     });
+    if (poleUpdated) persistKmbPoles();
+    return stops;
   }
 
   if (routeObj.operator === 'CTB') {
@@ -296,6 +558,7 @@ export async function fetchRouteStops(routeObj) {
       return {
         seq: Number(item.seq),
         stopId: item.stop,
+        poleCode: info.poleCode || extractPoleCode(info.nameZh, info.nameEn),
         nameZh: info.nameZh || `車站 ${item.stop}`,
         nameEn: info.nameEn || '',
         lat: info.lat,
@@ -318,6 +581,23 @@ export async function fetchRouteStops(routeObj) {
       lat: parseFloat(s.latitude),
       lng: parseFloat(s.longitude),
     }));
+  }
+
+  if (routeObj.operator === 'GMB') {
+    const json = await fetchJson(
+      `${GMB_BASE}/route-stop/${encodeURIComponent(routeObj.routeId)}/${encodeURIComponent(routeObj.routeSeq || '1')}`
+    );
+    return (json.data?.route_stops || []).map((s) => {
+      const coord = gmbStopCoordMem.get(String(s.stop_id));
+      return {
+        seq: Number(s.stop_seq),
+        stopId: String(s.stop_id),
+        nameZh: s.name_tc || s.name_en,
+        nameEn: s.name_en || '',
+        lat: coord?.lat,
+        lng: coord?.lng,
+      };
+    });
   }
 
   return [];
@@ -353,7 +633,7 @@ async function resolveCtbStopsBatched(stopIds, concurrency = 8) {
  * Fetch real-time bus ETAs for a single route + stop
  * Returns normalized array: [{ minutes, clock, remark, isScheduled, destZh }]
  */
-export async function fetchBusEta({ operator, route, routeId, bound, serviceType = '1', stopId, seq }) {
+export async function fetchBusEta({ operator, route, routeId, routeSeq, bound, serviceType = '1', stopId, seq }) {
   if (operator === 'KMB') {
     const json = await fetchJson(
       `${KMB_BASE}/eta/${encodeURIComponent(stopId)}/${encodeURIComponent(route)}/${encodeURIComponent(serviceType)}`
@@ -416,6 +696,31 @@ export async function fetchBusEta({ operator, route, routeId, bound, serviceType
         minutes: parsed ? parsed.minutes : null,
         clock: parsed ? parsed.clock : null,
         remark: isSched ? '預定班次' : (r.routeVariantName || ''),
+        isScheduled: isSched,
+        destZh: '',
+      };
+    });
+  }
+
+  if (operator === 'GMB') {
+    const json = await fetchJson(
+      `${GMB_BASE}/eta/route-stop/${encodeURIComponent(routeId)}/${encodeURIComponent(routeSeq || bound || '1')}/${encodeURIComponent(seq)}`
+    );
+    const d = json.data;
+    if (!d || d.enabled === false) {
+      if (d?.description_tc) {
+        return [{ minutes: null, clock: null, remark: d.description_tc, isScheduled: false, destZh: '' }];
+      }
+      return [];
+    }
+    return (d.eta || []).slice(0, 3).map((r) => {
+      const parsed = calcEtaMinutes(r.timestamp);
+      const rmk = r.remarks_tc || '';
+      const isSched = rmk.includes('未開出') || (r.remarks_en || '').toLowerCase().includes('scheduled');
+      return {
+        minutes: Number.isFinite(Number(r.diff)) ? Math.max(0, Number(r.diff)) : parsed ? parsed.minutes : null,
+        clock: parsed ? parsed.clock : null,
+        remark: rmk,
         isScheduled: isSched,
         destZh: '',
       };
@@ -503,10 +808,13 @@ export async function findNearbyStops(lat, lng, radiusMeters = 1000) {
     if (Math.abs(s.lat - lat) > 0.015 || Math.abs(s.lng - lng) > 0.015) continue;
     const dist = haversineMeters(lat, lng, s.lat, s.lng);
     if (dist <= radiusMeters) {
+      const cachedPole = kmbPoleMem.get(s.id);
       nearby.push({
         id: `KMB_STOP:${s.id}`,
         kind: 'kmb_stop',
         stopId: s.id,
+        poleCode: cachedPole?.poleCode || s.poleCode || null,
+        locationZh: cachedPole?.locationZh || '',
         nameZh: s.nameZh,
         nameEn: s.nameEn,
         lat: s.lat,

@@ -17,6 +17,7 @@
   --ctb: #eab308;
   --ctb-text: #111827;
   --nlb: #0d9488;
+  --gmb: #16a34a;
   --shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
   --radius: 16px;
   --radius-sm: 11px;
@@ -362,6 +363,7 @@ button {
 .dot-kmb { background: var(--kmb); }
 .dot-ctb { background: var(--ctb); }
 .dot-nlb { background: var(--nlb); }
+.dot-gmb { background: var(--gmb); }
 .dot-mtr { background: #a855f7; }
 
 /* Badges */
@@ -380,6 +382,7 @@ button {
 .op-KMB { background: var(--kmb); color: #fff; }
 .op-CTB { background: var(--ctb); color: var(--ctb-text); }
 .op-NLB { background: var(--nlb); color: #fff; }
+.op-GMB { background: var(--gmb); color: #fff; }
 
 /* Bus Route Cards */
 .route-list {
@@ -532,6 +535,32 @@ button {
   margin-top: 2px;
 }
 
+.gmb-dir-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.gmb-dir-pill {
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--text-soft);
+  border-radius: 10px;
+  padding: 6px 10px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: left;
+  transition: all 0.14s ease;
+}
+
+.gmb-dir-pill.active {
+  background: var(--gmb);
+  border-color: var(--gmb);
+  color: #fff;
+}
+
 /* Stops List */
 .stops-list {
   display: flex;
@@ -611,6 +640,110 @@ button {
   padding: 1px 7px;
   border-radius: 999px;
   margin-left: 6px;
+}
+
+.stop-code-badge {
+  display: inline-flex;
+  align-items: center;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-elev);
+  color: var(--text-soft);
+  border: 1px solid var(--border);
+  margin-left: 5px;
+  vertical-align: middle;
+}
+
+.stop-code-badge.pole {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: transparent;
+}
+
+.stop-code-badge.ctb {
+  background: rgba(234, 179, 8, 0.16);
+  color: var(--amber);
+  border-color: transparent;
+}
+
+.stop-location-note {
+  margin-top: 8px;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.stop-drawer-actions {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.nearby-drawer-top {
+  margin-bottom: 10px;
+  padding-bottom: 9px;
+  border-bottom: 1px dashed var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.stop-id-copy {
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  color: var(--text-muted);
+  border-radius: 8px;
+  padding: 4px 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.maps-link-btn, .maps-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  text-decoration: none;
+  border: 1px solid rgba(59, 130, 246, 0.35);
+  background: rgba(59, 130, 246, 0.14);
+  color: #60a5fa;
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+[data-theme="light"] .maps-link-btn,
+[data-theme="light"] .maps-chip {
+  color: #1d4ed8;
+  background: rgba(37, 99, 235, 0.1);
+  border-color: rgba(37, 99, 235, 0.25);
+}
+
+.maps-link-btn:hover, .maps-chip:hover {
+  background: rgba(59, 130, 246, 0.24);
+}
+
+a.mini-btn {
+  text-decoration: none;
 }
 
 .star-btn {
@@ -766,6 +899,7 @@ button {
 .bm-route-pill.op-KMB { background: var(--kmb); color: #fff; }
 .bm-route-pill.op-CTB { background: var(--ctb); color: var(--ctb-text); }
 .bm-route-pill.op-NLB { background: var(--nlb); color: #fff; }
+.bm-route-pill.op-GMB { background: var(--gmb); color: #fff; }
 
 .bm-info {
   min-width: 0;

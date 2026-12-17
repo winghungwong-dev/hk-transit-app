@@ -1,12 +1,17 @@
-import { MTR_LINES, MTR_LINE_MAP, MTR_STATIONS, getStationName, getStationEn } from './mtr-data.js?v=5';
+import { MTR_LINES, MTR_LINE_MAP, MTR_STATIONS, getStationName, getStationEn } from './mtr-data.js?v=10';
 import {
   loadAllBusRoutes,
+  fetchGmbRouteDirections,
+  fetchGmbStopCoord,
+  resolveGmbStopCoords,
+  resolveKmbStopPole,
+  getCachedKmbPole,
   fetchRouteStops,
   fetchBusEta,
   fetchKmbStopEta,
   findNearbyStops,
   fetchMtrSchedule,
-} from './api.js?v=5';
+} from './api.js?v=10';
 import {
   getBookmarks,
   makeBookmarkId,
@@ -19,7 +24,7 @@ import {
   importBookmarksJson,
   getSavedTheme,
   saveTheme,
-} from './storage.js?v=5';
+} from './storage.js?v=10';
 
 // App State
 const state = {
@@ -27,9 +32,12 @@ const state = {
   routes: [],
   routesLoaded: false,
   busOperator: 'ALL',
+  gmbRegion: 'ALL',
   busQuery: '',
   busVisibleCount: 60,
   selectedRoute: null,
+  gmbDirections: [], // directions/variants for active GMB route
+  gmbDirIndex: 0,
   selectedRouteStops: [],
   expandedStops: new Set(), // stop keys expanded inside route detail
   stopEtaCache: new Map(), // key -> { loading, error, data }
@@ -86,6 +94,7 @@ const els = {
   busSearchInput: document.getElementById('bus-search-input'),
   busSearchClear: document.getElementById('bus-search-clear'),
   busOperatorFilters: document.getElementById('bus-operator-filters'),
+  gmbRegionFilters: document.getElementById('gmb-region-filters'),
   busLoadingBanner: document.getElementById('bus-loading-banner'),
   busRouteList: document.getElementById('bus-route-list'),
   busDetailPanel: document.getElementById('bus-detail-panel'),
@@ -103,6 +112,7 @@ const els = {
   mtrDetailMeta: document.getElementById('mtr-detail-meta'),
   mtrScheduleContent: document.getElementById('mtr-schedule-content'),
   btnMtrBack: document.getElementById('btn-mtr-back'),
+  btnMtrMaps: document.getElementById('btn-mtr-maps'),
   btnMtrBookmark: document.getElementById('btn-mtr-bookmark'),
 
   backupModal: document.getElementById('backup-modal'),
@@ -146,6 +156,79 @@ function minClass(min) {
 function formatTimeNow() {
   const now = new Date();
   return `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+}
+
+/**
+ * Build Google Maps walking directions URL from user's live current location to the stop
+ */
+function buildGoogleMapsUrl({ lat, lng, nameZh }) {
+  const hasCoords = Number.isFinite(Number(lat)) && Number.isFinite(Number(lng));
+  const dest = hasCoords
+    ? `${Number(lat).toFixed(6)},${Number(lng).toFixed(6)}`
+    : `${nameZh || ''} 香港`.trim();
+  return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(dest)}&travelmode=walking`;
+}
+
+/**
+ * Compact physical stop-code pill for stop rows & bookmarks
+ * - KMB/LWB: real physical pole code (e.g. YL280, KT975) — never raw hex hash
+ * - CTB: official 6-digit pole number (e.g. 001313)
+ * - MTR: official 3-letter station code (e.g. MOK)
+ * - NLB/GMB: official stop ID
+ */
+function renderStopCodeBadge(operator, stopId, poleCode) {
+  if (operator === 'MTR') {
+    return stopId ? `<span class="stop-code-badge">${esc(stopId)}</span>` : '';
+  }
+  if (operator === 'CTB') {
+    return stopId ? `<span class="stop-code-badge ctb">${esc(stopId)}</span>` : '';
+  }
+  if (operator === 'KMB') {
+    const resolved = poleCode || getCachedKmbPole(stopId)?.poleCode;
+    return resolved ? `<span class="stop-code-badge pole">${esc(resolved)}</span>` : '';
+  }
+  if (operator === 'NLB' || operator === 'GMB') {
+    return stopId ? `<span class="stop-code-badge">#${esc(stopId)}</span>` : '';
+  }
+  return '';
+}
+
+/**
+ * Stop pole code copy button + optional street location + Google Maps walking navigation link
+ */
+function renderStopActionBar({ operator, stopId, poleCode, locationZh, lat, lng, nameZh, cls = 'stop-drawer-actions' }) {
+  const mapsUrl = buildGoogleMapsUrl({ lat, lng, nameZh });
+  let codeText = '';
+  let copyVal = '';
+  if (operator === 'KMB') {
+    const resolved = poleCode || getCachedKmbPole(stopId)?.poleCode;
+    if (resolved) {
+      codeText = `車站號 ${resolved}`;
+      copyVal = resolved;
+    }
+  } else if (operator === 'CTB') {
+    codeText = `城巴站號 ${stopId}`;
+    copyVal = stopId;
+  } else if (operator === 'NLB') {
+    codeText = `嶼巴站號 ${stopId}`;
+    copyVal = stopId;
+  } else if (operator === 'GMB') {
+    codeText = `小巴站號 ${stopId}`;
+    copyVal = stopId;
+  } else if (operator === 'MTR') {
+    codeText = `港鐵站碼 ${stopId}`;
+    copyVal = stopId;
+  }
+
+  const locNote = locationZh || (operator === 'KMB' ? getCachedKmbPole(stopId)?.locationZh : '');
+
+  return `
+    ${locNote ? `<div class="stop-location-note">📍 ${esc(locNote)}</div>` : ''}
+    <div class="${cls}">
+      ${codeText ? `<button class="stop-id-copy" data-copy-text="${esc(copyVal)}" title="點擊複製車站號">📋 ${esc(codeText)}</button>` : '<span></span>'}
+      <a class="maps-link-btn" href="${esc(mapsUrl)}" target="_blank" rel="noopener noreferrer">🗺️ Google Maps 步行導航</a>
+    </div>
+  `;
 }
 
 function haversineMeters(lat1, lng1, lat2, lng2) {
@@ -228,8 +311,13 @@ function renderBookmarks() {
   els.bookmarksList.innerHTML = list
     .map((bm, index) => {
       const entry = state.bookmarkEtaMap.get(bm.id);
+      const bmLat = bm.kind === 'mtr' ? MTR_STATIONS[bm.sta]?.lat : bm.lat;
+      const bmLng = bm.kind === 'mtr' ? MTR_STATIONS[bm.sta]?.lng : bm.lng;
+      const bmName = bm.kind === 'mtr' ? `${getStationName(bm.sta)}港鐵站` : bm.stopNameZh;
+      const bmMapsUrl = buildGoogleMapsUrl({ lat: bmLat, lng: bmLng, nameZh: bmName });
       const controls = `
         <div class="bm-controls">
+          <a class="mini-btn" href="${esc(bmMapsUrl)}" target="_blank" rel="noopener noreferrer" title="用 Google Maps 導航去此站">🗺️</a>
           <button class="mini-btn" data-action="note" data-id="${esc(bm.id)}" title="編輯備註（如：返工、返屋企）">✏️</button>
           ${index > 0 ? `<button class="mini-btn" data-action="up" data-id="${esc(bm.id)}" title="上移">↑</button>` : ''}
           ${index < list.length - 1 ? `<button class="mini-btn" data-action="down" data-id="${esc(bm.id)}" title="下移">↓</button>` : ''}
@@ -331,6 +419,7 @@ function renderBookmarks() {
               <div class="bm-info">
                 <div class="bm-stop">
                   <span>${esc(bm.stopNameZh)}</span>
+                  ${renderStopCodeBadge(bm.operator, bm.stopId, bm.poleCode)}
                   ${bm.note ? `<span class="bm-note-chip">${esc(bm.note)}</span>` : ''}
                 </div>
                 <div class="bm-sub">
@@ -362,6 +451,7 @@ async function refreshBookmarksEta() {
                 operator: bm.operator,
                 route: bm.route,
                 routeId: bm.routeId,
+                routeSeq: bm.routeSeq,
                 bound: bm.bound,
                 serviceType: bm.serviceType,
                 stopId: bm.stopId,
@@ -552,6 +642,27 @@ async function fetchNearbyStopEta(stop) {
     if (stop.kind === 'kmb_stop') {
       const routes = await fetchKmbStopEta(stop.stopId);
       state.nearbyEtaCache.set(stop.id, { loading: false, error: null, data: routes });
+      // Also resolve real KMB physical pole code (e.g. YL280) via a passing route if not cached yet
+      if (!stop.poleCode && routes.length > 0) {
+        const first = routes[0];
+        resolveKmbStopPole(stop.stopId, first.route, first.bound, first.serviceType, first.seq).then((poleInfo) => {
+          if (poleInfo) {
+            stop.poleCode = poleInfo.poleCode || stop.poleCode;
+            stop.locationZh = poleInfo.locationZh || stop.locationZh;
+            // Refresh any other nearby stops that got cached from the same route
+            for (const s of state.nearbyStops) {
+              if (s.kind === 'kmb_stop' && !s.poleCode) {
+                const c = getCachedKmbPole(s.stopId);
+                if (c?.poleCode) {
+                  s.poleCode = c.poleCode;
+                  s.locationZh = c.locationZh || s.locationZh;
+                }
+              }
+            }
+            if (state.activeTab === 'bookmarks') renderNearbyStops();
+          }
+        });
+      }
     } else if (stop.kind === 'mtr_station') {
       const results = await Promise.all(
         stop.lines.map(async (lineCode) => ({
@@ -585,13 +696,14 @@ function renderNearbyStops() {
     const presetBtns = HK_PRESET_LOCATIONS.map(
       (p) => `<button class="chip-btn" data-preset-loc="${p.lat},${p.lng},${esc(p.label)}">${esc(p.label)}</button>`
     ).join('');
+    const radiusLabel = state.nearbyRadius >= 1000 ? '1 公里' : `${state.nearbyRadius}m`;
     els.nearbyList.innerHTML = `
       <div class="empty-state">
         <div class="empty-icon">📍</div>
-        <h3>開啟定位，即睇 1 公里內車站</h3>
-        <p>${state.nearbyError ? esc(state.nearbyError) : '按下方按鈕獲取你嘅 GPS 位置，即刻按距離列出 1 公里內嘅九巴／龍運車站同港鐵站實時到站時間。'}</p>
+        <h3>開啟定位，即睇 ${radiusLabel} 內車站</h3>
+        <p>${state.nearbyError ? esc(state.nearbyError) : `按下方按鈕獲取你嘅 GPS 位置，即刻按距離列出 ${radiusLabel} 內嘅九巴／龍運車站同港鐵站實時到站時間。`}</p>
         <div class="empty-actions">
-          <button class="btn-primary" id="btn-nearby-enable">📍 立即定位（1 公里內）</button>
+          <button class="btn-primary" id="btn-nearby-enable">📍 立即定位（${radiusLabel}內）</button>
         </div>
         <div class="nearby-preset-row">
           <span class="nearby-preset-label">或試睇地區：</span>
@@ -629,14 +741,25 @@ function renderNearbyStops() {
 
       let drawerHtml = '';
       if (expanded) {
+        const nearbyActionTop = renderStopActionBar({
+          operator: stop.kind === 'mtr_station' ? 'MTR' : 'KMB',
+          stopId: stop.kind === 'mtr_station' ? stop.sta : stop.stopId,
+          poleCode: stop.poleCode,
+          locationZh: stop.locationZh,
+          lat: stop.lat,
+          lng: stop.lng,
+          nameZh: stop.kind === 'mtr_station' ? `${stop.nameZh} 港鐵` : stop.nameZh,
+          cls: 'nearby-drawer-top',
+        });
+
         if (!cache || cache.loading) {
-          drawerHtml = '<div class="stop-eta-drawer nearby-drawer"><div class="eta-empty">查詢實時到站中...</div></div>';
+          drawerHtml = `<div class="stop-eta-drawer nearby-drawer">${nearbyActionTop}<div class="eta-empty">查詢實時到站中...</div></div>`;
         } else if (cache.error) {
-          drawerHtml = `<div class="stop-eta-drawer nearby-drawer"><div class="eta-empty">查詢失敗：${esc(cache.error)}</div></div>`;
+          drawerHtml = `<div class="stop-eta-drawer nearby-drawer">${nearbyActionTop}<div class="eta-empty">查詢失敗：${esc(cache.error)}</div></div>`;
         } else if (stop.kind === 'kmb_stop') {
           const routes = cache.data || [];
           if (routes.length === 0) {
-            drawerHtml = '<div class="stop-eta-drawer nearby-drawer"><div class="eta-empty">此站暫無未來 60 分鐘班次（或非服務時間）</div></div>';
+            drawerHtml = `<div class="stop-eta-drawer nearby-drawer">${nearbyActionTop}<div class="eta-empty">此站暫無未來 60 分鐘班次（或非服務時間）</div></div>`;
           } else {
             const rowsHtml = routes
               .map((r) => {
@@ -680,7 +803,7 @@ function renderNearbyStops() {
                 `;
               })
               .join('');
-            drawerHtml = `<div class="stop-eta-drawer nearby-drawer"><div class="nearby-route-list">${rowsHtml}</div></div>`;
+            drawerHtml = `<div class="stop-eta-drawer nearby-drawer">${nearbyActionTop}<div class="nearby-route-list">${rowsHtml}</div></div>`;
           }
         } else if (stop.kind === 'mtr_station') {
           const lineResults = cache.data || [];
@@ -720,7 +843,7 @@ function renderNearbyStops() {
               `;
             })
             .join('');
-          drawerHtml = `<div class="stop-eta-drawer nearby-drawer">${blocks}</div>`;
+          drawerHtml = `<div class="stop-eta-drawer nearby-drawer">${nearbyActionTop}${blocks}</div>`;
         }
       }
 
@@ -738,6 +861,7 @@ function renderNearbyStops() {
               <div class="stop-name-wrap">
                 <div class="stop-name">
                   ${esc(stop.nameZh)}
+                  ${renderStopCodeBadge('MTR', stop.sta)}
                   <span class="dist-tag">${esc(formatDist(stop.dist))}</span>
                 </div>
                 <div class="nearby-mtr-lines">${badges}</div>
@@ -756,6 +880,7 @@ function renderNearbyStops() {
             <div class="stop-name-wrap">
               <div class="stop-name">
                 ${esc(stop.nameZh)}
+                ${renderStopCodeBadge('KMB', stop.stopId, stop.poleCode)}
                 <span class="dist-tag">${esc(formatDist(stop.dist))}</span>
               </div>
               ${stop.nameEn ? `<div class="stop-sub">${esc(stop.nameEn)}</div>` : ''}
@@ -792,7 +917,7 @@ async function ensureBusRoutesLoaded() {
     return;
   }
   if (!busLoadingPromise) {
-    els.busLoadingBanner.textContent = '正在從 DATA.GOV.HK 載入全港巴士路線（九巴／城巴／嶼巴）...';
+    els.busLoadingBanner.textContent = '正在從 DATA.GOV.HK 載入全港巴士及專線小巴路線（九巴／城巴／小巴／嶼巴）...';
     els.busLoadingBanner.classList.remove('hidden');
     els.busRouteList.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
 
@@ -823,6 +948,9 @@ function getFilteredRoutes() {
   if (op !== 'ALL') {
     list = list.filter((r) => r.operator === op);
   }
+  if (op === 'GMB' && state.gmbRegion !== 'ALL') {
+    list = list.filter((r) => r.region === state.gmbRegion);
+  }
 
   if (!q) {
     return list;
@@ -831,7 +959,7 @@ function getFilteredRoutes() {
   const scored = [];
   for (const r of list) {
     const rNum = r.route.toLowerCase();
-    const text = `${r.origZh} ${r.destZh} ${r.origEn} ${r.destEn}`.toLowerCase();
+    const text = `${r.operatorLabel || ''} ${r.origZh} ${r.destZh} ${r.origEn} ${r.destEn}`.toLowerCase();
     let score = 0;
     if (rNum === q) score = 100;
     else if (rNum.startsWith(q)) score = 70;
@@ -904,34 +1032,89 @@ function renderBusRouteList() {
   });
 }
 
-async function openBusRoute(routeObj) {
-  state.selectedRoute = routeObj;
-  state.selectedRouteStops = [];
-  state.expandedStops.clear();
-  state.stopEtaCache.clear();
-  state.nearestStopId = null;
-  state.nearestDistMap.clear();
+function renderBusDetailMeta() {
+  const routeObj = state.selectedRoute;
+  if (!routeObj) return;
 
-  // Hide search list, show detail panel
-  els.busRouteList.classList.add('hidden');
-  document.querySelector('#view-bus .search-sticky').classList.add('hidden');
-  els.busDetailPanel.classList.remove('hidden');
+  let gmbPillsHtml = '';
+  if (routeObj.operator === 'GMB' && state.gmbDirections.length > 1) {
+    gmbPillsHtml = `
+      <div class="gmb-dir-pills" id="gmb-dir-pills">
+        ${state.gmbDirections
+          .map((d, idx) => {
+            const label = `${d.descriptionZh && d.descriptionZh !== '正常班次' ? `[${d.descriptionZh}] ` : ''}往 ${d.destZh}`;
+            return `<button class="gmb-dir-pill ${idx === state.gmbDirIndex ? 'active' : ''}" data-gmb-dir-idx="${idx}">${esc(label)}</button>`;
+          })
+          .join('')}
+      </div>
+    `;
+  }
 
   els.busDetailMeta.innerHTML = `
     <div class="detail-route-top">
       <span class="op-badge op-${esc(routeObj.operator)}">${esc(routeObj.operatorLabel)}</span>
       <span class="detail-route-num">${esc(routeObj.route)}</span>
       ${routeObj.serviceType !== '1' ? `<span class="route-special-tag">特別班次 ${esc(routeObj.serviceType)}</span>` : ''}
+      ${routeObj.descriptionZh && routeObj.descriptionZh !== '正常班次' ? `<span class="route-special-tag">${esc(routeObj.descriptionZh)}</span>` : ''}
     </div>
     <div class="detail-route-dest">往 ${esc(routeObj.destZh)}</div>
     <div class="detail-route-sub">由 ${esc(routeObj.origZh)} 開出 · 點擊車站即睇實時到站，按 ★ 收藏</div>
+    ${gmbPillsHtml}
   `;
+}
 
+async function openBusRoute(routeObj, gmbDirIdx = 0) {
+  state.selectedRoute = { ...routeObj };
+  state.selectedRouteStops = [];
+  state.expandedStops.clear();
+  state.stopEtaCache.clear();
+  state.nearestStopId = null;
+  state.nearestDistMap.clear();
+  if (routeObj.operator !== 'GMB') {
+    state.gmbDirections = [];
+    state.gmbDirIndex = 0;
+  }
+
+  // Hide search list, show detail panel
+  els.busRouteList.classList.add('hidden');
+  document.querySelector('#view-bus .search-sticky').classList.add('hidden');
+  els.busDetailPanel.classList.remove('hidden');
+
+  renderBusDetailMeta();
   els.busStopsList.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
 
   try {
-    const stops = await fetchRouteStops(routeObj);
-    if (state.selectedRoute?.key !== routeObj.key) return;
+    // For GMB, fetch detailed route_id & directions first
+    if (routeObj.operator === 'GMB') {
+      if (!state.gmbDirections.length || state.gmbDirections[0]?._routeKey !== routeObj.key) {
+        const dirs = await fetchGmbRouteDirections(routeObj.region, routeObj.route);
+        if (state.selectedRoute?.key !== routeObj.key) return;
+        state.gmbDirections = dirs.map((d) => ({ ...d, _routeKey: routeObj.key }));
+      }
+      if (!state.gmbDirections.length) {
+        els.busStopsList.innerHTML = '<div class="empty-state"><h3>暫無此專線小巴路線資料</h3></div>';
+        return;
+      }
+      const chosenIdx = Math.min(gmbDirIdx, state.gmbDirections.length - 1);
+      state.gmbDirIndex = chosenIdx;
+      const dir = state.gmbDirections[chosenIdx];
+      state.selectedRoute = {
+        ...routeObj,
+        routeId: dir.routeId,
+        routeSeq: dir.routeSeq,
+        bound: dir.routeSeq,
+        origZh: dir.origZh,
+        destZh: dir.destZh,
+        origEn: dir.origEn,
+        destEn: dir.destEn,
+        descriptionZh: dir.descriptionZh,
+      };
+      renderBusDetailMeta();
+    }
+
+    const activeRoute = state.selectedRoute;
+    const stops = await fetchRouteStops(activeRoute);
+    if (state.selectedRoute?.key !== activeRoute.key) return;
     state.selectedRouteStops = stops;
 
     if (stops.length === 0) {
@@ -998,6 +1181,10 @@ function swapBusDirection() {
       openBusRoute(opposite);
       return;
     }
+  } else if (cur.operator === 'GMB' && state.gmbDirections.length > 1) {
+    const nextIdx = (state.gmbDirIndex + 1) % state.gmbDirections.length;
+    openBusRoute(cur, nextIdx);
+    return;
   }
 
   showToast('此路線只有單向或循環線方向');
@@ -1023,6 +1210,7 @@ function renderRouteStops() {
         operator: r.operator,
         route: r.route,
         routeId: r.routeId,
+        routeSeq: r.routeSeq,
         bound: r.bound,
         serviceType: r.serviceType,
         stopId: stop.stopId,
@@ -1033,12 +1221,21 @@ function renderRouteStops() {
       let drawerHtml = '';
       if (expanded) {
         const cache = state.stopEtaCache.get(sKey);
+        const actionBar = renderStopActionBar({
+          operator: r.operator,
+          stopId: stop.stopId,
+          poleCode: stop.poleCode,
+          locationZh: stop.locationZh,
+          lat: stop.lat,
+          lng: stop.lng,
+          nameZh: stop.nameZh,
+        });
         if (!cache || cache.loading) {
-          drawerHtml = '<div class="stop-eta-drawer"><div class="eta-empty">查詢實時到站中...</div></div>';
+          drawerHtml = `<div class="stop-eta-drawer"><div class="eta-empty">查詢實時到站中...</div>${actionBar}</div>`;
         } else if (cache.error) {
-          drawerHtml = `<div class="stop-eta-drawer"><div class="eta-empty">查詢失敗：${esc(cache.error)}</div></div>`;
+          drawerHtml = `<div class="stop-eta-drawer"><div class="eta-empty">查詢失敗：${esc(cache.error)}</div>${actionBar}</div>`;
         } else if (cache.data.length === 0) {
-          drawerHtml = '<div class="stop-eta-drawer"><div class="eta-empty">暫無未來 60 分鐘班次（或非服務時間）</div></div>';
+          drawerHtml = `<div class="stop-eta-drawer"><div class="eta-empty">暫無未來 60 分鐘班次（或非服務時間）</div>${actionBar}</div>`;
         } else {
           const rows = cache.data
             .map(
@@ -1056,7 +1253,7 @@ function renderRouteStops() {
             `
             )
             .join('');
-          drawerHtml = `<div class="stop-eta-drawer"><div class="eta-list">${rows}</div></div>`;
+          drawerHtml = `<div class="stop-eta-drawer"><div class="eta-list">${rows}</div>${actionBar}</div>`;
         }
       }
 
@@ -1067,6 +1264,7 @@ function renderRouteStops() {
             <div class="stop-name-wrap">
               <div class="stop-name">
                 ${esc(stop.nameZh)}
+                ${renderStopCodeBadge(r.operator, stop.stopId, stop.poleCode)}
                 ${dist != null ? `<span class="dist-tag">約 ${dist < 1000 ? `${Math.round(dist)}m` : `${(dist / 1000).toFixed(1)}km`}</span>` : ''}
               </div>
               ${stop.nameEn ? `<div class="stop-sub">${esc(stop.nameEn)}${stop.fare ? ` · 車費 $${esc(stop.fare)}` : ''}</div>` : ''}
@@ -1096,16 +1294,24 @@ async function fetchAndRenderStopEta(stop) {
   }
 
   try {
-    const data = await fetchBusEta({
-      operator: r.operator,
-      route: r.route,
-      routeId: r.routeId,
-      bound: r.bound,
-      serviceType: r.serviceType,
-      stopId: stop.stopId,
-      seq: stop.seq,
-    });
+    const [data, gmbCoord] = await Promise.all([
+      fetchBusEta({
+        operator: r.operator,
+        route: r.route,
+        routeId: r.routeId,
+        routeSeq: r.routeSeq,
+        bound: r.bound,
+        serviceType: r.serviceType,
+        stopId: stop.stopId,
+        seq: stop.seq,
+      }),
+      r.operator === 'GMB' && !Number.isFinite(stop.lat) ? fetchGmbStopCoord(stop.stopId) : Promise.resolve(null),
+    ]);
     if (state.selectedRoute?.key !== r.key) return;
+    if (gmbCoord) {
+      stop.lat = gmbCoord.lat;
+      stop.lng = gmbCoord.lng;
+    }
     state.stopEtaCache.set(sKey, { loading: false, error: null, data });
     renderRouteStops();
   } catch (err) {
@@ -1128,6 +1334,9 @@ async function locateNearestStopOnRoute() {
 
   try {
     const pos = await getCurrentPositionSafe();
+    if (state.selectedRoute?.operator === 'GMB') {
+      state.selectedRouteStops = await resolveGmbStopCoords(state.selectedRouteStops);
+    }
     const { latitude, longitude } = pos.coords;
     let bestStop = null;
     let bestDist = Infinity;
@@ -1251,6 +1460,12 @@ async function openMtrStation(lineCode, staCode) {
   els.mtrDetailPanel.classList.remove('hidden');
 
   const line = MTR_LINE_MAP[lineCode];
+  const staInfo = MTR_STATIONS[staCode];
+  els.btnMtrMaps.href = buildGoogleMapsUrl({
+    lat: staInfo?.lat,
+    lng: staInfo?.lng,
+    nameZh: `${getStationName(staCode)}港鐵站`,
+  });
   updateMtrBookmarkBtn();
 
   els.mtrDetailMeta.innerHTML = `
@@ -1458,6 +1673,8 @@ function bindEvents() {
     els.nearbyRadiusGroup.querySelectorAll('.radius-btn').forEach((b) => b.classList.toggle('active', b === btn));
     if (state.nearbyCoords) {
       loadNearbyAtCoords(state.nearbyCoords.lat, state.nearbyCoords.lng, state.nearbyCoords.label);
+    } else {
+      renderNearbyStops();
     }
   });
 
@@ -1488,6 +1705,9 @@ function bindEvents() {
         origZh: '',
         destZh: route.destZh,
         stopId: stop.stopId,
+        poleCode: stop.poleCode || null,
+        lat: stop.lat,
+        lng: stop.lng,
         stopNameZh: stop.nameZh,
         seq: route.seq,
       });
@@ -1546,7 +1766,26 @@ function bindEvents() {
     state.busOperator = btn.dataset.op;
     state.busVisibleCount = 60;
     els.busOperatorFilters.querySelectorAll('.filter-pill').forEach((p) => p.classList.toggle('active', p === btn));
+    els.gmbRegionFilters.classList.toggle('hidden', state.busOperator !== 'GMB');
     renderBusRouteList();
+  });
+
+  els.gmbRegionFilters.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-gmb-region]');
+    if (!btn) return;
+    state.gmbRegion = btn.dataset.gmbRegion;
+    state.busVisibleCount = 60;
+    els.gmbRegionFilters.querySelectorAll('.filter-pill').forEach((p) => p.classList.toggle('active', p === btn));
+    renderBusRouteList();
+  });
+
+  els.busDetailMeta.addEventListener('click', (e) => {
+    const pill = e.target.closest('[data-gmb-dir-idx]');
+    if (!pill || !state.selectedRoute) return;
+    const idx = Number(pill.dataset.gmbDirIdx);
+    if (idx !== state.gmbDirIndex) {
+      openBusRoute(state.selectedRoute, idx);
+    }
   });
 
   els.busRouteList.addEventListener('click', (e) => {
@@ -1572,13 +1811,18 @@ function bindEvents() {
         kind: 'bus',
         operator: r.operator,
         operatorLabel: r.operatorLabel,
+        region: r.region || null,
         route: r.route,
         routeId: r.routeId || null,
+        routeSeq: r.routeSeq || null,
         bound: r.bound,
         serviceType: r.serviceType,
         origZh: r.origZh,
         destZh: r.destZh,
         stopId: stop.stopId,
+        poleCode: stop.poleCode || null,
+        lat: stop.lat,
+        lng: stop.lng,
         stopNameZh: stop.nameZh,
         seq: stop.seq,
       });
@@ -1639,6 +1883,20 @@ function bindEvents() {
     updateBookmarkBadge();
     updateMtrBookmarkBtn();
     showToast(res.added ? `已收藏 ${getStationName(sta)}站` : '已取消收藏');
+  });
+
+  // Copy stop code handler (global delegation)
+  document.addEventListener('click', async (e) => {
+    const copyBtn = e.target.closest('[data-copy-text]');
+    if (!copyBtn) return;
+    e.stopPropagation();
+    const text = copyBtn.dataset.copyText;
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(`已複製車站代號：${text}`);
+    } catch {
+      showToast(`車站代號：${text}`);
+    }
   });
 
   // Backup Modal
