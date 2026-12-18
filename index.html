@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=11" />
+  <link rel="stylesheet" href="./styles.css?v=12" />
 </head>
 <body>
   <div class="app-shell">
@@ -58,12 +58,12 @@
         </div>
         <div id="bookmarks-list" class="card-stack"></div>
 
-        <!-- Nearby 1km Stops Section -->
+        <!-- Nearby Stops Section -->
         <div class="nearby-section" id="nearby-section">
           <div class="section-header nearby-header">
             <div>
-              <h2 class="section-title">📍 1 公里內車站</h2>
-              <p class="section-hint" id="nearby-subtitle">顯示附近 1 公里內的九巴／龍運、港鐵巴士及港鐵站</p>
+              <h2 class="section-title">📍 附近車站</h2>
+              <p class="section-hint" id="nearby-subtitle">顯示附近 300m 內的九巴／龍運、港鐵巴士及港鐵站</p>
             </div>
             <button class="chip-btn" id="btn-nearby-locate" title="使用 GPS 定位附近車站">📍 定位</button>
           </div>
@@ -76,9 +76,9 @@
             </div>
             <div class="radius-group" id="nearby-radius-group" aria-label="搜尋距離">
               <button class="radius-btn" data-radius="100">100m</button>
-              <button class="radius-btn" data-radius="300">300m</button>
+              <button class="radius-btn active" data-radius="300">300m</button>
               <button class="radius-btn" data-radius="500">500m</button>
-              <button class="radius-btn active" data-radius="1000">1km</button>
+              <button class="radius-btn" data-radius="1000">1km</button>
             </div>
           </div>
           <div id="nearby-list" class="stops-list"></div>
@@ -235,6 +235,6 @@
   <!-- Toast -->
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./js/app.js?v=11"></script>
+  <script type="module" src="./js/app.js?v=12"></script>
 </body>
 </html>

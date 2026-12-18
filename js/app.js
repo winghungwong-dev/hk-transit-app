@@ -1,4 +1,4 @@
-import { MTR_LINES, MTR_LINE_MAP, MTR_STATIONS, getStationName, getStationEn } from './mtr-data.js?v=11';
+import { MTR_LINES, MTR_LINE_MAP, MTR_STATIONS, getStationName, getStationEn } from './mtr-data.js?v=12';
 import {
   loadAllBusRoutes,
   fetchGmbRouteDirections,
@@ -12,7 +12,7 @@ import {
   fetchMtrBusNearbyStopEta,
   findNearbyStops,
   fetchMtrSchedule,
-} from './api.js?v=11';
+} from './api.js?v=12';
 import {
   getBookmarks,
   makeBookmarkId,
@@ -25,7 +25,7 @@ import {
   importBookmarksJson,
   getSavedTheme,
   saveTheme,
-} from './storage.js?v=11';
+} from './storage.js?v=12';
 
 // App State
 const state = {
@@ -57,8 +57,8 @@ const state = {
   nearbyLoading: false,
   nearbyError: null,
   nearbyStops: [],
-  nearbyTypeFilter: 'ALL', // 'ALL' | 'kmb_stop' | 'mtr_station'
-  nearbyRadius: 1000,
+  nearbyTypeFilter: 'ALL', // 'ALL' | 'kmb_stop' | 'mtrb_stop' | 'mtr_station'
+  nearbyRadius: 300,
   nearbyVisibleCount: 15,
   nearbyExpanded: new Set(),
   nearbyEtaCache: new Map(), // stop.id -> { loading, error, data }
@@ -629,7 +629,7 @@ async function requestNearbyLocation(silent = false) {
       state.nearbyError = msg;
       showToast(err?.code === 1 ? '請允許瀏覽器定位權限' : '定位逾時，請再試或揀地區');
     }
-    els.nearbySubtitle.textContent = '顯示附近 1 公里內的九巴／龍運車站及港鐵站';
+    els.nearbySubtitle.textContent = `顯示附近 ${state.nearbyRadius >= 1000 ? '1 公里' : `${state.nearbyRadius}m`} 內的九巴／龍運、港鐵巴士及港鐵站`;
     renderNearbyStops();
   } finally {
     if (reqId === nearbyGeoSeq) {
@@ -1706,6 +1706,7 @@ function bindEvents() {
     if (state.nearbyCoords) {
       loadNearbyAtCoords(state.nearbyCoords.lat, state.nearbyCoords.lng, state.nearbyCoords.label);
     } else {
+      els.nearbySubtitle.textContent = `顯示附近 ${state.nearbyRadius >= 1000 ? '1 公里' : `${state.nearbyRadius}m`} 內的九巴／龍運、港鐵巴士及港鐵站`;
       renderNearbyStops();
     }
   });

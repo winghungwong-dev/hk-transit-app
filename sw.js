@@ -1,15 +1,15 @@
-const CACHE_NAME = 'hk-transit-shell-v11';
+const CACHE_NAME = 'hk-transit-shell-v12';
 const SHELL_ASSETS = [
   './',
   './index.html',
-  './styles.css?v=11',
+  './styles.css?v=12',
   './manifest.webmanifest',
   './icon.svg',
-  './js/mtr-data.js?v=11',
-  './js/mtr-bus-data.js?v=11',
-  './js/api.js?v=11',
-  './js/storage.js?v=11',
-  './js/app.js?v=11',
+  './js/mtr-data.js?v=12',
+  './js/mtr-bus-data.js?v=12',
+  './js/api.js?v=12',
+  './js/storage.js?v=12',
+  './js/app.js?v=12',
 ];
 
 self.addEventListener('install', (event) => {
