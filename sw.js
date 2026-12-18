@@ -1,15 +1,15 @@
-const CACHE_NAME = 'hk-transit-shell-v12';
+const CACHE_NAME = 'hk-transit-shell-v13';
 const SHELL_ASSETS = [
   './',
   './index.html',
-  './styles.css?v=12',
+  './styles.css?v=13',
   './manifest.webmanifest',
   './icon.svg',
-  './js/mtr-data.js?v=12',
-  './js/mtr-bus-data.js?v=12',
-  './js/api.js?v=12',
-  './js/storage.js?v=12',
-  './js/app.js?v=12',
+  './js/mtr-data.js?v=13',
+  './js/mtr-bus-data.js?v=13',
+  './js/api.js?v=13',
+  './js/storage.js?v=13',
+  './js/app.js?v=13',
 ];
 
 self.addEventListener('install', (event) => {
@@ -29,11 +29,11 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   // Always fetch live transit APIs directly from network
-  if (url.hostname.endsWith('gov.hk')) {
+  if (url.hostname.endsWith('gov.hk') || url.hostname.endsWith('kmb.hk')) {
     return;
   }
   event.respondWith(
-    fetch(event.request)
+    fetch(event.request, { cache: 'no-cache' })
       .then((res) => {
         if (event.request.method === 'GET' && res.ok) {
           const clone = res.clone();

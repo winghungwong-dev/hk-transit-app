@@ -1,4 +1,4 @@
-import { MTR_LINES, MTR_LINE_MAP, MTR_STATIONS, getStationName, getStationEn } from './mtr-data.js?v=12';
+import { MTR_LINES, MTR_LINE_MAP, MTR_STATIONS, getStationName, getStationEn } from './mtr-data.js?v=13';
 import {
   loadAllBusRoutes,
   fetchGmbRouteDirections,
@@ -12,7 +12,7 @@ import {
   fetchMtrBusNearbyStopEta,
   findNearbyStops,
   fetchMtrSchedule,
-} from './api.js?v=12';
+} from './api.js?v=13';
 import {
   getBookmarks,
   makeBookmarkId,
@@ -25,7 +25,7 @@ import {
   importBookmarksJson,
   getSavedTheme,
   saveTheme,
-} from './storage.js?v=12';
+} from './storage.js?v=13';
 
 // App State
 const state = {
@@ -927,7 +927,7 @@ function renderNearbyStops() {
 
   const moreBtn =
     filtered.length > state.nearbyVisibleCount
-      ? `<button class="load-more-btn" id="btn-nearby-more">顯示更多 1 公里內車站（尚餘 ${filtered.length - state.nearbyVisibleCount} 個）</button>`
+      ? `<button class="load-more-btn" id="btn-nearby-more">顯示更多附近車站（尚餘 ${filtered.length - state.nearbyVisibleCount} 個）</button>`
       : '';
 
   els.nearbyList.innerHTML = cardsHtml + moreBtn;
