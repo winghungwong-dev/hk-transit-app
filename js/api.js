@@ -4,15 +4,18 @@
 // - Citybus:   https://rt.data.gov.hk/v2/transport/citybus/...
 // - NLB:       https://rt.data.gov.hk/v2/transport/nlb/...
 // - GMB:       https://data.etagmb.gov.hk/...
+// - MTR Bus:   https://rt.data.gov.hk/v1/transport/mtr/bus/getSchedule
 // - MTR:       https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php
 
-import { MTR_STATIONS, MTR_STATION_LINES } from './mtr-data.js?v=10';
+import { MTR_STATIONS, MTR_STATION_LINES } from './mtr-data.js?v=11';
+import { MTR_BUS_ROUTES } from './mtr-bus-data.js?v=11';
 
 const KMB_BASE = 'https://data.etabus.gov.hk/v1/transport/kmb';
 const KMB_WEB_BASE = 'https://search.kmb.hk/KMBWebSite/Function/FunctionRequest.ashx';
 const CTB_BASE = 'https://rt.data.gov.hk/v2/transport/citybus';
 const NLB_BASE = 'https://rt.data.gov.hk/v2/transport/nlb';
 const GMB_BASE = 'https://data.etagmb.gov.hk';
+const MTR_BUS_BASE = 'https://rt.data.gov.hk/v1/transport/mtr/bus/getSchedule';
 const MTR_BASE = 'https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php';
 
 export const GMB_REGION_LABELS = {
@@ -212,7 +215,11 @@ export function calcEtaMinutes(isoOrHktString) {
  * Returns unified route objects
  */
 export async function loadAllBusRoutes(onProgress) {
-  const results = { KMB: [], CTB: [], NLB: [], GMB: [], errors: [] };
+  const results = { KMB: [], CTB: [], NLB: [], GMB: [], MTRB: [], errors: [] };
+
+  // MTR Bus & Feeder Bus static routes load instantaneously (0ms)
+  results.MTRB = loadMtrBusRoutes();
+  onProgress?.('MTRB', results.MTRB);
 
   const tasks = [
     loadKmbRoutes()
@@ -245,7 +252,132 @@ export async function loadAllBusRoutes(onProgress) {
   ];
 
   await Promise.all(tasks);
-  return [...results.KMB, ...results.CTB, ...results.NLB, ...results.GMB];
+  return [...results.KMB, ...results.CTB, ...results.MTRB, ...results.NLB, ...results.GMB];
+}
+
+export function loadMtrBusRoutes() {
+  return MTR_BUS_ROUTES.map((r) => ({
+    key: r.key,
+    operator: 'MTRB',
+    operatorLabel: r.feeder ? '港鐵接駁巴' : '港鐵巴士',
+    route: r.route,
+    ref: r.ref,
+    bound: r.bound,
+    serviceType: r.ref !== r.route ? r.ref : '1',
+    circular: r.circular,
+    origZh: r.origZh,
+    destZh: r.destZh,
+    origEn: r.origEn,
+    destEn: r.destEn,
+  }));
+}
+
+// Short in-memory cache (15s) for MTR Bus route schedule responses (1 POST returns all stops!)
+const mtrBusScheduleCache = new Map();
+
+async function fetchMtrBusRouteSchedule(routeName) {
+  const cached = mtrBusScheduleCache.get(routeName);
+  if (cached && Date.now() - cached.ts < 15000) {
+    return cached.data;
+  }
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 12000);
+  try {
+    const res = await fetch(MTR_BUS_BASE, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ language: 'zh', routeName: String(routeName) }),
+      signal: ctrl.signal,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    mtrBusScheduleCache.set(routeName, { ts: Date.now(), data });
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function parseMtrBusStopEntries(scheduleData, stopId) {
+  const stopEntry = (scheduleData?.busStop || []).find((s) => s.busStopId === stopId);
+  if (!stopEntry) {
+    if (scheduleData?.routeStatusRemarkTitle) {
+      return [{ minutes: null, clock: null, remark: scheduleData.routeStatusRemarkTitle, isScheduled: false, destZh: '' }];
+    }
+    return [];
+  }
+  const buses = stopEntry.bus || [];
+  if (buses.length === 0) {
+    const rmk = stopEntry.busStopRemark || scheduleData?.routeStatusRemarkTitle || '';
+    if (rmk) return [{ minutes: null, clock: null, remark: rmk, isScheduled: false, destZh: '' }];
+    return [];
+  }
+  return buses.slice(0, 3).map((b) => {
+    const arrSec = Number(b.arrivalTimeInSecond);
+    const depSec = Number(b.departureTimeInSecond);
+    const useArr = b.arrivalTimeText && Number.isFinite(arrSec) && arrSec < 86400;
+    const sec = useArr ? arrSec : Number.isFinite(depSec) && depSec < 86400 ? depSec : null;
+    let clock = null;
+    if (sec != null) {
+      const t = new Date(Date.now() + sec * 1000);
+      clock = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
+    }
+    const isSched = String(b.isScheduled) === '1';
+    const rmkParts = [];
+    if (b.busRemark) rmkParts.push(b.busRemark);
+    if (String(b.isDelayed) === '1') rmkParts.push('延誤');
+    if (isSched && !rmkParts.length) rmkParts.push('預定班次');
+    return {
+      minutes: sec != null ? Math.max(0, Math.floor(sec / 60)) : null,
+      clock,
+      remark: rmkParts.join(' · '),
+      isScheduled: isSched,
+      destZh: '',
+    };
+  });
+}
+
+/**
+ * Fetch live ETAs for all MTR Bus / Feeder Bus routes serving a grouped nearby physical stop
+ */
+export async function fetchMtrBusNearbyStopEta(routeRefs) {
+  const uniqueRoutes = [...new Set(routeRefs.map((r) => r.route))];
+  const scheduleMap = new Map();
+  await Promise.all(
+    uniqueRoutes.map(async (routeName) => {
+      try {
+        scheduleMap.set(routeName, await fetchMtrBusRouteSchedule(routeName));
+      } catch {
+        scheduleMap.set(routeName, null);
+      }
+    })
+  );
+
+  const list = routeRefs.map((r) => {
+    const sch = scheduleMap.get(r.route);
+    const etas = sch ? parseMtrBusStopEntries(sch, r.stopId) : [];
+    return {
+      key: `${r.routeKey}:${r.stopId}`,
+      operator: 'MTRB',
+      operatorLabel: r.operatorLabel,
+      route: r.route,
+      ref: r.ref,
+      bound: r.bound,
+      serviceType: r.serviceType,
+      stopId: r.stopId,
+      seq: r.seq,
+      destZh: r.destZh,
+      etas,
+    };
+  });
+
+  list.sort((a, b) => {
+    const aHas = a.etas.some((e) => e.minutes != null) ? 0 : 1;
+    const bHas = b.etas.some((e) => e.minutes != null) ? 0 : 1;
+    if (aHas !== bHas) return aHas - bHas;
+    return a.route.localeCompare(b.route, undefined, { numeric: true });
+  });
+  return list;
 }
 
 export async function loadKmbRoutes() {
@@ -600,6 +732,19 @@ export async function fetchRouteStops(routeObj) {
     });
   }
 
+  if (routeObj.operator === 'MTRB') {
+    const found = MTR_BUS_ROUTES.find((r) => r.key === routeObj.key);
+    return (found?.stops || []).map((s) => ({
+      seq: s.seq,
+      stopId: s.stopId,
+      poleCode: s.stopId,
+      nameZh: s.nameZh,
+      nameEn: s.nameEn,
+      lat: s.lat,
+      lng: s.lng,
+    }));
+  }
+
   return [];
 }
 
@@ -727,6 +872,11 @@ export async function fetchBusEta({ operator, route, routeId, routeSeq, bound, s
     });
   }
 
+  if (operator === 'MTRB') {
+    const data = await fetchMtrBusRouteSchedule(route);
+    return parseMtrBusStopEntries(data, stopId);
+  }
+
   return [];
 }
 
@@ -824,7 +974,49 @@ export async function findNearbyStops(lat, lng, radiusMeters = 1000) {
     }
   }
 
-  // 2. All MTR stations
+  // 2. All MTR Bus & Feeder Bus stops (grouped by physical location + name so multiple routes share 1 card)
+  const mtrbGroups = new Map();
+  for (const r of MTR_BUS_ROUTES) {
+    for (const s of r.stops) {
+      if (!Number.isFinite(s.lat) || !Number.isFinite(s.lng)) continue;
+      if (Math.abs(s.lat - lat) > 0.015 || Math.abs(s.lng - lng) > 0.015) continue;
+      const dist = haversineMeters(lat, lng, s.lat, s.lng);
+      if (dist > radiusMeters) continue;
+      const gKey = `${s.nameZh}|${s.lat.toFixed(4)}|${s.lng.toFixed(4)}`;
+      if (!mtrbGroups.has(gKey)) {
+        mtrbGroups.set(gKey, {
+          id: `MTRB_STOP:${s.stopId}`,
+          kind: 'mtrb_stop',
+          stopId: s.stopId,
+          poleCode: s.stopId,
+          nameZh: s.nameZh,
+          nameEn: s.nameEn,
+          lat: s.lat,
+          lng: s.lng,
+          dist,
+          routeRefs: [],
+        });
+      }
+      const grp = mtrbGroups.get(gKey);
+      if (dist < grp.dist) grp.dist = dist;
+      grp.routeRefs.push({
+        routeKey: r.key,
+        route: r.route,
+        ref: r.ref,
+        bound: r.bound,
+        serviceType: r.ref !== r.route ? r.ref : '1',
+        operatorLabel: r.feeder ? '港鐵接駁巴' : '港鐵巴士',
+        destZh: r.destZh,
+        stopId: s.stopId,
+        seq: s.seq,
+      });
+    }
+  }
+  for (const grp of mtrbGroups.values()) {
+    nearby.push(grp);
+  }
+
+  // 3. All MTR stations
   for (const [code, info] of Object.entries(MTR_STATIONS)) {
     if (!Number.isFinite(info.lat) || !Number.isFinite(info.lng)) continue;
     if (Math.abs(info.lat - lat) > 0.015 || Math.abs(info.lng - lng) > 0.015) continue;

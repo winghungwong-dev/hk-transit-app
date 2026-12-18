@@ -1,7 +1,7 @@
 {
   "name": "幾時到站 by doit4u.net — 香港巴士港鐵實時到站",
   "short_name": "幾時到站 by doit4u.net",
-  "description": "零廣告香港巴士（九巴、龍運、城巴、嶼巴）、綠色專線小巴及港鐵實時到站查詢與常用收藏",
+  "description": "零廣告香港巴士（九巴、龍運、城巴、港鐵巴士、嶼巴）、綠色專線小巴及港鐵實時到站查詢與常用收藏",
   "start_url": "./",
   "display": "standalone",
   "background_color": "#0f172a",

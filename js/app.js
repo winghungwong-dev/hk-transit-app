@@ -1,4 +1,4 @@
-import { MTR_LINES, MTR_LINE_MAP, MTR_STATIONS, getStationName, getStationEn } from './mtr-data.js?v=10';
+import { MTR_LINES, MTR_LINE_MAP, MTR_STATIONS, getStationName, getStationEn } from './mtr-data.js?v=11';
 import {
   loadAllBusRoutes,
   fetchGmbRouteDirections,
@@ -9,9 +9,10 @@ import {
   fetchRouteStops,
   fetchBusEta,
   fetchKmbStopEta,
+  fetchMtrBusNearbyStopEta,
   findNearbyStops,
   fetchMtrSchedule,
-} from './api.js?v=10';
+} from './api.js?v=11';
 import {
   getBookmarks,
   makeBookmarkId,
@@ -24,7 +25,7 @@ import {
   importBookmarksJson,
   getSavedTheme,
   saveTheme,
-} from './storage.js?v=10';
+} from './storage.js?v=11';
 
 // App State
 const state = {
@@ -187,6 +188,9 @@ function renderStopCodeBadge(operator, stopId, poleCode) {
     const resolved = poleCode || getCachedKmbPole(stopId)?.poleCode;
     return resolved ? `<span class="stop-code-badge pole">${esc(resolved)}</span>` : '';
   }
+  if (operator === 'MTRB') {
+    return stopId ? `<span class="stop-code-badge mtrb">${esc(stopId)}</span>` : '';
+  }
   if (operator === 'NLB' || operator === 'GMB') {
     return stopId ? `<span class="stop-code-badge">#${esc(stopId)}</span>` : '';
   }
@@ -214,6 +218,9 @@ function renderStopActionBar({ operator, stopId, poleCode, locationZh, lat, lng,
     copyVal = stopId;
   } else if (operator === 'GMB') {
     codeText = `小巴站號 ${stopId}`;
+    copyVal = stopId;
+  } else if (operator === 'MTRB') {
+    codeText = `港鐵巴士站號 ${stopId}`;
     copyVal = stopId;
   } else if (operator === 'MTR') {
     codeText = `港鐵站碼 ${stopId}`;
@@ -476,9 +483,9 @@ async function refreshBookmarksEta() {
 const HK_PRESET_LOCATIONS = [
   { label: '旺角', lat: 22.3193, lng: 114.1694 },
   { label: '中環', lat: 22.2819, lng: 114.1581 },
+  { label: '元朗', lat: 22.4446, lng: 114.0270 },
+  { label: '大埔墟', lat: 22.4446, lng: 114.1704 },
   { label: '觀塘', lat: 22.3122, lng: 114.2264 },
-  { label: '將軍澳', lat: 22.3075, lng: 114.2600 },
-  { label: '沙田', lat: 22.3826, lng: 114.1873 },
 ];
 
 function formatDist(meters) {
@@ -663,6 +670,9 @@ async function fetchNearbyStopEta(stop) {
           }
         });
       }
+    } else if (stop.kind === 'mtrb_stop') {
+      const routes = await fetchMtrBusNearbyStopEta(stop.routeRefs || []);
+      state.nearbyEtaCache.set(stop.id, { loading: false, error: null, data: routes });
     } else if (stop.kind === 'mtr_station') {
       const results = await Promise.all(
         stop.lines.map(async (lineCode) => ({
@@ -701,7 +711,7 @@ function renderNearbyStops() {
       <div class="empty-state">
         <div class="empty-icon">📍</div>
         <h3>開啟定位，即睇 ${radiusLabel} 內車站</h3>
-        <p>${state.nearbyError ? esc(state.nearbyError) : `按下方按鈕獲取你嘅 GPS 位置，即刻按距離列出 ${radiusLabel} 內嘅九巴／龍運車站同港鐵站實時到站時間。`}</p>
+        <p>${state.nearbyError ? esc(state.nearbyError) : `按下方按鈕獲取你嘅 GPS 位置，即刻按距離列出 ${radiusLabel} 內嘅九巴／龍運、港鐵巴士及港鐵站實時到站時間。`}</p>
         <div class="empty-actions">
           <button class="btn-primary" id="btn-nearby-enable">📍 立即定位（${radiusLabel}內）</button>
         </div>
@@ -742,7 +752,7 @@ function renderNearbyStops() {
       let drawerHtml = '';
       if (expanded) {
         const nearbyActionTop = renderStopActionBar({
-          operator: stop.kind === 'mtr_station' ? 'MTR' : 'KMB',
+          operator: stop.kind === 'mtr_station' ? 'MTR' : stop.kind === 'mtrb_stop' ? 'MTRB' : 'KMB',
           stopId: stop.kind === 'mtr_station' ? stop.sta : stop.stopId,
           poleCode: stop.poleCode,
           locationZh: stop.locationZh,
@@ -756,8 +766,9 @@ function renderNearbyStops() {
           drawerHtml = `<div class="stop-eta-drawer nearby-drawer">${nearbyActionTop}<div class="eta-empty">查詢實時到站中...</div></div>`;
         } else if (cache.error) {
           drawerHtml = `<div class="stop-eta-drawer nearby-drawer">${nearbyActionTop}<div class="eta-empty">查詢失敗：${esc(cache.error)}</div></div>`;
-        } else if (stop.kind === 'kmb_stop') {
+        } else if (stop.kind === 'kmb_stop' || stop.kind === 'mtrb_stop') {
           const routes = cache.data || [];
+          const opCode = stop.kind === 'mtrb_stop' ? 'MTRB' : 'KMB';
           if (routes.length === 0) {
             drawerHtml = `<div class="stop-eta-drawer nearby-drawer">${nearbyActionTop}<div class="eta-empty">此站暫無未來 60 分鐘班次（或非服務時間）</div></div>`;
           } else {
@@ -765,11 +776,11 @@ function renderNearbyStops() {
               .map((r) => {
                 const bmId = makeBookmarkId({
                   kind: 'bus',
-                  operator: 'KMB',
+                  operator: opCode,
                   route: r.route,
                   bound: r.bound,
                   serviceType: r.serviceType,
-                  stopId: stop.stopId,
+                  stopId: r.stopId || stop.stopId,
                   seq: r.seq,
                 });
                 const starred = isBookmarked(bmId);
@@ -782,10 +793,10 @@ function renderNearbyStops() {
                 return `
                   <div class="nearby-route-row">
                     <div class="nearby-route-left">
-                      <span class="nearby-route-num op-KMB">${esc(r.route)}</span>
+                      <span class="nearby-route-num op-${opCode}">${esc(r.route)}</span>
                       <div style="min-width:0;">
                         <div class="nearby-route-dest">往 ${esc(r.destZh)}</div>
-                        <div class="eta-clock">${first?.isScheduled ? '原定班次' : first?.minutes != null ? 'GPS 實時' : esc(first?.remark || '暫無班次')}</div>
+                        <div class="eta-clock">${first?.isScheduled ? '原定／預定班次' : first?.minutes != null ? 'GPS 實時' : esc(first?.remark || '暫無班次')}</div>
                       </div>
                     </div>
                     <div class="nearby-route-etas">
@@ -865,6 +876,27 @@ function renderNearbyStops() {
                   <span class="dist-tag">${esc(formatDist(stop.dist))}</span>
                 </div>
                 <div class="nearby-mtr-lines">${badges}</div>
+              </div>
+              <span class="eta-clock">${expanded ? '▲' : '▼'}</span>
+            </div>
+            ${drawerHtml}
+          </div>
+        `;
+      }
+
+      if (stop.kind === 'mtrb_stop') {
+        const routePreview = [...new Set((stop.routeRefs || []).map((r) => r.route))].join(' · ');
+        return `
+          <div class="stop-card ${expanded ? 'expanded' : ''}" data-nearby-card="${esc(stop.id)}">
+            <div class="stop-row" data-toggle-nearby="${esc(stop.id)}">
+              <span class="stop-seq" style="background:var(--mtrb);color:#fff;border-color:var(--mtrb);">港</span>
+              <div class="stop-name-wrap">
+                <div class="stop-name">
+                  ${esc(stop.nameZh)}
+                  ${renderStopCodeBadge('MTRB', stop.stopId)}
+                  <span class="dist-tag">${esc(formatDist(stop.dist))}</span>
+                </div>
+                <div class="stop-sub">港鐵巴士／接駁巴：${esc(routePreview)}</div>
               </div>
               <span class="eta-clock">${expanded ? '▲' : '▼'}</span>
             </div>
@@ -1152,7 +1184,7 @@ function swapBusDirection() {
   const cur = state.selectedRoute;
   if (!cur) return;
 
-  if (cur.operator === 'KMB' || cur.operator === 'CTB') {
+  if (cur.operator === 'KMB' || cur.operator === 'CTB' || cur.operator === 'MTRB') {
     const targetBound = cur.bound === 'O' ? 'I' : 'O';
     const opposite = state.routes.find(
       (r) =>
@@ -1694,9 +1726,10 @@ function bindEvents() {
       const cache = state.nearbyEtaCache.get(stopKey);
       const route = cache?.data?.find((r) => r.key === routeKey);
       if (!stop || !route) return;
+      const isMtrb = stop.kind === 'mtrb_stop';
       const res = toggleBookmark({
         kind: 'bus',
-        operator: 'KMB',
+        operator: isMtrb ? 'MTRB' : 'KMB',
         operatorLabel: route.operatorLabel,
         route: route.route,
         routeId: null,
@@ -1704,8 +1737,8 @@ function bindEvents() {
         serviceType: route.serviceType,
         origZh: '',
         destZh: route.destZh,
-        stopId: stop.stopId,
-        poleCode: stop.poleCode || null,
+        stopId: route.stopId || stop.stopId,
+        poleCode: isMtrb ? (route.stopId || stop.stopId) : (stop.poleCode || null),
         lat: stop.lat,
         lng: stop.lng,
         stopNameZh: stop.nameZh,

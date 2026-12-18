@@ -11,7 +11,7 @@
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon.svg" />
-  <link rel="stylesheet" href="./styles.css?v=10" />
+  <link rel="stylesheet" href="./styles.css?v=11" />
 </head>
 <body>
   <div class="app-shell">
@@ -63,7 +63,7 @@
           <div class="section-header nearby-header">
             <div>
               <h2 class="section-title">📍 1 公里內車站</h2>
-              <p class="section-hint" id="nearby-subtitle">顯示附近 1 公里內的九巴／龍運車站及港鐵站</p>
+              <p class="section-hint" id="nearby-subtitle">顯示附近 1 公里內的九巴／龍運、港鐵巴士及港鐵站</p>
             </div>
             <button class="chip-btn" id="btn-nearby-locate" title="使用 GPS 定位附近車站">📍 定位</button>
           </div>
@@ -71,6 +71,7 @@
             <div class="filter-row" id="nearby-type-filters">
               <button class="filter-pill active" data-nearby-type="ALL">全部</button>
               <button class="filter-pill" data-nearby-type="kmb_stop"><span class="dot dot-kmb"></span>九巴 / 龍運</button>
+              <button class="filter-pill" data-nearby-type="mtrb_stop"><span class="dot dot-mtrb"></span>港鐵巴士</button>
               <button class="filter-pill" data-nearby-type="mtr_station"><span class="dot dot-mtr"></span>港鐵</button>
             </div>
             <div class="radius-group" id="nearby-radius-group" aria-label="搜尋距離">
@@ -95,7 +96,7 @@
             <input
               type="search"
               id="bus-search-input"
-              placeholder="搜尋巴士／小巴路線或地點（如 1A、968、A21、101M）"
+              placeholder="搜尋巴士／小巴路線或地點（如 1A、K51、K12、101M）"
               autocomplete="off"
               autocapitalize="characters"
               spellcheck="false"
@@ -106,6 +107,7 @@
             <button class="filter-pill active" data-op="ALL">全部</button>
             <button class="filter-pill" data-op="KMB"><span class="dot dot-kmb"></span>九巴 / 龍運</button>
             <button class="filter-pill" data-op="CTB"><span class="dot dot-ctb"></span>城巴</button>
+            <button class="filter-pill" data-op="MTRB"><span class="dot dot-mtrb"></span>港鐵巴士</button>
             <button class="filter-pill" data-op="GMB"><span class="dot dot-gmb"></span>專線小巴</button>
             <button class="filter-pill" data-op="NLB"><span class="dot dot-nlb"></span>新大嶼山</button>
           </div>
@@ -233,6 +235,6 @@
   <!-- Toast -->
   <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
 
-  <script type="module" src="./js/app.js?v=10"></script>
+  <script type="module" src="./js/app.js?v=11"></script>
 </body>
 </html>

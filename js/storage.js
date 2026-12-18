@@ -38,6 +38,9 @@ export function makeBookmarkId(item) {
   if (item.operator === 'GMB') {
     return `GMB:${item.routeId}:${item.routeSeq || item.bound || '1'}:${item.seq}:${item.stopId}`;
   }
+  if (item.operator === 'MTRB') {
+    return `MTRB:${item.route}:${item.stopId}`;
+  }
   return `${item.operator}:${item.route}:${item.stopId}`;
 }
 
