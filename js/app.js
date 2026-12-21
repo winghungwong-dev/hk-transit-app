@@ -1,4 +1,4 @@
-import { MTR_LINES, MTR_LINE_MAP, MTR_STATIONS, getStationName, getStationEn } from './mtr-data.js?v=13';
+import { MTR_LINES, MTR_LINE_MAP, MTR_STATIONS, getStationName, getStationEn } from './mtr-data.js?v=19';
 import {
   loadAllBusRoutes,
   fetchGmbRouteDirections,
@@ -12,7 +12,13 @@ import {
   fetchMtrBusNearbyStopEta,
   findNearbyStops,
   fetchMtrSchedule,
-} from './api.js?v=13';
+} from './api.js?v=19';
+import {
+  searchHkPlaces,
+  planTop3Routes,
+  getMtrLineInfo,
+  getMtrStationZh,
+} from './planner.js?v=19';
 import {
   getBookmarks,
   makeBookmarkId,
@@ -25,7 +31,7 @@ import {
   importBookmarksJson,
   getSavedTheme,
   saveTheme,
-} from './storage.js?v=13';
+} from './storage.js?v=19';
 
 // App State
 const state = {
@@ -62,6 +68,16 @@ const state = {
   nearbyVisibleCount: 15,
   nearbyExpanded: new Set(),
   nearbyEtaCache: new Map(), // stop.id -> { loading, error, data }
+
+  // Point-to-point route planner (origin defaults to manual text input; GPS is opt-in)
+  plannerUseGps: false,
+  plannerOrigin: null, // { name, sub, lat, lng }
+  plannerDest: null, // { name, sub, lat, lng }
+  plannerOriginSuggests: [],
+  plannerDestSuggests: [],
+  plannerPlans: null, // { top3, allPlans, fewestTransfers, fastest }
+  plannerModeFilter: 'TOP3', // 'TOP3' | 'FEWEST_XFER' | 'FASTEST' | 'ALL' | 'MTR' | 'BUS'
+  plannerLoading: false,
 };
 
 // DOM References
@@ -70,6 +86,8 @@ const els = {
   btnRefresh: document.getElementById('btn-refresh'),
   refreshCountdown: document.getElementById('refresh-countdown'),
   btnTheme: document.getElementById('btn-theme'),
+  themeBtnLabel: document.getElementById('theme-btn-label'),
+  themePopover: document.getElementById('theme-popover'),
   themeColorMeta: document.getElementById('theme-color-meta'),
 
   navItems: document.querySelectorAll('.nav-item'),
@@ -79,6 +97,7 @@ const els = {
     bookmarks: document.getElementById('view-bookmarks'),
     bus: document.getElementById('view-bus'),
     mtr: document.getElementById('view-mtr'),
+    planner: document.getElementById('view-planner'),
   },
 
   bookmarksList: document.getElementById('bookmarks-list'),
@@ -115,6 +134,18 @@ const els = {
   btnMtrBack: document.getElementById('btn-mtr-back'),
   btnMtrMaps: document.getElementById('btn-mtr-maps'),
   btnMtrBookmark: document.getElementById('btn-mtr-bookmark'),
+
+  btnPlannerGps: document.getElementById('btn-planner-gps'),
+  btnPlannerSwap: document.getElementById('btn-planner-swap'),
+  btnPlannerGo: document.getElementById('btn-planner-go'),
+  plannerOriginInput: document.getElementById('planner-origin-input'),
+  plannerOriginClear: document.getElementById('planner-origin-clear'),
+  plannerOriginSuggest: document.getElementById('planner-origin-suggest'),
+  plannerDestInput: document.getElementById('planner-dest-input'),
+  plannerDestClear: document.getElementById('planner-dest-clear'),
+  plannerDestSuggest: document.getElementById('planner-dest-suggest'),
+  plannerStatus: document.getElementById('planner-status'),
+  plannerResults: document.getElementById('planner-results'),
 
   backupModal: document.getElementById('backup-modal'),
   backupTextarea: document.getElementById('backup-textarea'),
@@ -249,17 +280,39 @@ function haversineMeters(lat1, lng1, lat2, lng2) {
   return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-// Theme
-function initTheme() {
-  const saved = getSavedTheme();
-  const prefersLight = window.matchMedia?.('(prefers-color-scheme: light)').matches;
-  applyTheme(saved || (prefersLight ? 'light' : 'dark'));
+// Theme (3 selectable UI styles: A=signboard, B=led, C=bento)
+const THEME_META = {
+  signboard: { code: 'A', label: '方案 A · 站牌極簡', metaColor: '#f8fafc' },
+  led: { code: 'B', label: '方案 B · LED 燈箱', metaColor: '#05080f' },
+  bento: { code: 'C', label: '方案 C · 柔和卡片', metaColor: '#f3f0ea' },
+};
+
+function normalizeThemeKey(raw) {
+  if (raw === 'signboard' || raw === 'led' || raw === 'bento') return raw;
+  // Migrate legacy light/dark preference cleanly
+  if (raw === 'light') return 'signboard';
+  if (raw === 'dark') return 'led';
+  return null;
 }
 
-function applyTheme(theme) {
-  document.documentElement.setAttribute('data-theme', theme);
-  els.themeColorMeta.setAttribute('content', theme === 'light' ? '#f1f5f9' : '#0b1120');
-  saveTheme(theme);
+function initTheme() {
+  const saved = normalizeThemeKey(getSavedTheme());
+  const prefersDark = window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+  applyTheme(saved || (prefersDark ? 'led' : 'signboard'));
+}
+
+function applyTheme(themeKey) {
+  const key = normalizeThemeKey(themeKey) || 'signboard';
+  const info = THEME_META[key];
+  document.documentElement.setAttribute('data-theme', key);
+  els.themeColorMeta.setAttribute('content', info.metaColor);
+  if (els.themeBtnLabel) els.themeBtnLabel.textContent = info.code;
+  els.themePopover?.querySelectorAll('[data-pick-theme]').forEach((btn) => {
+    const active = btn.dataset.pickTheme === key;
+    btn.classList.toggle('active', active);
+    btn.querySelector('.theme-opt-check')?.classList.toggle('hidden', !active);
+  });
+  saveTheme(key);
 }
 
 // Navigation
@@ -282,6 +335,10 @@ function switchTab(tab) {
   } else if (tab === 'mtr') {
     renderMtrStations();
     if (state.selectedMtr) refreshSelectedMtr();
+  } else if (tab === 'planner') {
+    if (!state.plannerPlans && !state.plannerLoading) {
+      renderPlannerEmpty();
+    }
   }
 }
 
@@ -489,8 +546,8 @@ const HK_PRESET_LOCATIONS = [
 ];
 
 function formatDist(meters) {
-  if (meters < 1000) return `${Math.round(meters)}m`;
-  return `${(meters / 1000).toFixed(2)}km`;
+  if (meters < 1000) return `${Math.round(meters)} 米`;
+  return `${(meters / 1000).toFixed(2)} 公里`;
 }
 
 async function loadNearbyAtCoords(lat, lng, label = '目前位置') {
@@ -500,7 +557,7 @@ async function loadNearbyAtCoords(lat, lng, label = '目前位置') {
   state.nearbyVisibleCount = 15;
   state.nearbyExpanded.clear();
   state.nearbyEtaCache.clear();
-  els.nearbySubtitle.textContent = `正在搜尋「${label}」方圓 ${state.nearbyRadius >= 1000 ? '1 公里' : `${state.nearbyRadius}m`} 內的車站...`;
+  els.nearbySubtitle.textContent = `正在搜尋「${label}」方圓 ${state.nearbyRadius >= 1000 ? '1 公里' : `${state.nearbyRadius} 米`} 內的車站...`;
   renderNearbyStops();
 
   try {
@@ -508,7 +565,7 @@ async function loadNearbyAtCoords(lat, lng, label = '目前位置') {
     state.nearbyStops = stops;
     state.nearbyLoading = false;
     els.nearbyToolbar.classList.remove('hidden');
-    els.nearbySubtitle.textContent = `${label} · ${state.nearbyRadius >= 1000 ? '1 公里' : `${state.nearbyRadius}m`}內找到 ${stops.length} 個車站`;
+    els.nearbySubtitle.textContent = `${label} · ${state.nearbyRadius >= 1000 ? '1 公里' : `${state.nearbyRadius} 米`}內找到 ${stops.length} 個車站`;
 
     // Auto-expand the #1 closest stop so live ETAs show up immediately
     if (stops.length > 0) {
@@ -629,7 +686,7 @@ async function requestNearbyLocation(silent = false) {
       state.nearbyError = msg;
       showToast(err?.code === 1 ? '請允許瀏覽器定位權限' : '定位逾時，請再試或揀地區');
     }
-    els.nearbySubtitle.textContent = `顯示附近 ${state.nearbyRadius >= 1000 ? '1 公里' : `${state.nearbyRadius}m`} 內的九巴／龍運、港鐵巴士及港鐵站`;
+    els.nearbySubtitle.textContent = `顯示附近 ${state.nearbyRadius >= 1000 ? '1 公里' : `${state.nearbyRadius} 米`} 內的九巴／龍運、港鐵巴士及港鐵站`;
     renderNearbyStops();
   } finally {
     if (reqId === nearbyGeoSeq) {
@@ -706,7 +763,7 @@ function renderNearbyStops() {
     const presetBtns = HK_PRESET_LOCATIONS.map(
       (p) => `<button class="chip-btn" data-preset-loc="${p.lat},${p.lng},${esc(p.label)}">${esc(p.label)}</button>`
     ).join('');
-    const radiusLabel = state.nearbyRadius >= 1000 ? '1 公里' : `${state.nearbyRadius}m`;
+    const radiusLabel = state.nearbyRadius >= 1000 ? '1 公里' : `${state.nearbyRadius} 米`;
     els.nearbyList.innerHTML = `
       <div class="empty-state">
         <div class="empty-icon">📍</div>
@@ -736,7 +793,7 @@ function renderNearbyStops() {
     els.nearbyList.innerHTML = `
       <div class="empty-state">
         <h3>此範圍內未找到符合車站</h3>
-        <p>可切換至 1km 範圍或改睇全部類型；若你在海外測試，可點選香港地區試睇：</p>
+        <p>可切換至 1 公里範圍或改睇全部類型；若你在海外測試，可點選香港地區試睇：</p>
         <div class="nearby-preset-row">${presetBtns}</div>
       </div>
     `;
@@ -1297,7 +1354,7 @@ function renderRouteStops() {
               <div class="stop-name">
                 ${esc(stop.nameZh)}
                 ${renderStopCodeBadge(r.operator, stop.stopId, stop.poleCode)}
-                ${dist != null ? `<span class="dist-tag">約 ${dist < 1000 ? `${Math.round(dist)}m` : `${(dist / 1000).toFixed(1)}km`}</span>` : ''}
+                ${dist != null ? `<span class="dist-tag">約 ${dist < 1000 ? `${Math.round(dist)} 米` : `${(dist / 1000).toFixed(1)} 公里`}</span>` : ''}
               </div>
               ${stop.nameEn ? `<div class="stop-sub">${esc(stop.nameEn)}${stop.fare ? ` · 車費 $${esc(stop.fare)}` : ''}</div>` : ''}
             </div>
@@ -1601,6 +1658,285 @@ function closeMtrStation() {
 }
 
 // =========================
+// POINT-TO-POINT ROUTE PLANNER TAB
+// =========================
+const PLANNER_EXAMPLES = [
+  { orig: '元朗廣場', dest: '淺水灣' },
+  { orig: '朗豪坊', dest: '銅鑼灣崇光' },
+  { orig: '大埔墟站', dest: '旺角' },
+];
+
+function renderPlannerEmpty() {
+  const btns = PLANNER_EXAMPLES.map(
+    (ex) =>
+      `<button type="button" class="chip-btn" data-planner-example="${esc(ex.orig)}|${esc(ex.dest)}">${esc(ex.orig)} → ${esc(ex.dest)}</button>`
+  ).join('');
+  els.plannerResults.innerHTML = `
+    <div class="empty-state">
+      <div class="empty-icon">🧭</div>
+      <h3>輸入起點同目的地，即搵最佳 3 條路線</h3>
+      <p>支援港鐵（含轉綫）、九巴／龍運、城巴、新大嶼山巴士、港鐵巴士及轉乘＋步行組合；系統嚴格過濾總步行超過 2 公里或 30 分鐘嘅方案。</p>
+      <div class="nearby-preset-row">
+        <span class="nearby-preset-label">試搵例子：</span>
+        ${btns}
+      </div>
+    </div>
+  `;
+}
+
+function updatePlannerGpsUi() {
+  els.btnPlannerGps.classList.toggle('active', state.plannerUseGps);
+  els.btnPlannerGps.textContent = state.plannerUseGps ? '📍 已用 GPS（點此改手動）' : '📍 用 GPS 定位';
+}
+
+function renderSuggestDropdown(listEl, items, role) {
+  if (!items || items.length === 0) {
+    listEl.classList.add('hidden');
+    listEl.innerHTML = '';
+    return;
+  }
+  listEl.innerHTML = items
+    .map(
+      (p, idx) => `
+      <button type="button" class="suggest-item" data-pick-role="${role}" data-pick-idx="${idx}">
+        <span class="suggest-name">${esc(p.name)}</span>
+        ${p.sub ? `<span class="suggest-sub">${esc(p.sub)}</span>` : ''}
+      </button>
+    `
+    )
+    .join('');
+  listEl.classList.remove('hidden');
+}
+
+function buildTransitMapsUrl(origin, dest) {
+  return `https://www.google.com/maps/dir/?api=1&origin=${origin.lat.toFixed(6)},${origin.lng.toFixed(6)}&destination=${dest.lat.toFixed(6)},${dest.lng.toFixed(6)}&travelmode=transit`;
+}
+
+function renderPlannerResults(origin, dest, resultObj) {
+  els.plannerStatus.classList.add('hidden');
+
+  const top3 = resultObj?.top3 || [];
+  const allPlans = resultObj?.allPlans || [];
+  const fewestTransfers = resultObj?.fewestTransfers || allPlans;
+  const fastest = resultObj?.fastest || allPlans;
+
+  if (allPlans.length === 0) {
+    const gUrl = buildTransitMapsUrl(origin, dest);
+    els.plannerResults.innerHTML = `
+      <div class="empty-state">
+        <div class="empty-icon">🚶</div>
+        <h3>未搵到符合步行限制嘅路線</h3>
+        <p>由「${esc(origin.name)}」到「${esc(dest.name)}」暫未找到總步行 ≤ 2 公里且 ≤ 30 分鐘嘅港鐵／九巴／城巴／嶼巴／港鐵巴士組合。</p>
+        <div class="empty-actions">
+          <a class="maps-link-btn" href="${esc(gUrl)}" target="_blank" rel="noopener noreferrer">🗺️ 用 Google Maps 查看所有交通路線</a>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  const mtrPlans = allPlans.filter((p) => p.modeGroup === 'mtr' || p.modeGroup === 'mtr_transfer');
+  const busPlans = allPlans.filter((p) => p.modeGroup === 'bus' || p.modeGroup === 'bus_transfer');
+  const mode = state.plannerModeFilter;
+
+  const shownPlans =
+    mode === 'TOP3'
+      ? top3
+      : mode === 'FEWEST_XFER'
+      ? fewestTransfers
+      : mode === 'FASTEST'
+      ? fastest
+      : mode === 'MTR'
+      ? mtrPlans
+      : mode === 'BUS'
+      ? busPlans
+      : allPlans;
+
+  const filterBarHtml = `
+    <div class="filter-row" id="planner-mode-filters" style="padding-top:0;margin-bottom:2px;">
+      <button type="button" class="filter-pill ${mode === 'TOP3' ? 'active' : ''}" data-plan-filter="TOP3">⭐ 最佳 ${top3.length} 條</button>
+      <button type="button" class="filter-pill ${mode === 'FEWEST_XFER' ? 'active' : ''}" data-plan-filter="FEWEST_XFER">🔀 最少轉車</button>
+      <button type="button" class="filter-pill ${mode === 'FASTEST' ? 'active' : ''}" data-plan-filter="FASTEST">⚡ 最快到達</button>
+      <button type="button" class="filter-pill ${mode === 'ALL' ? 'active' : ''}" data-plan-filter="ALL">全部轉乘 (${allPlans.length})</button>
+      ${mtrPlans.length ? `<button type="button" class="filter-pill ${mode === 'MTR' ? 'active' : ''}" data-plan-filter="MTR">🚇 港鐵轉乘 (${mtrPlans.length})</button>` : ''}
+      ${busPlans.length ? `<button type="button" class="filter-pill ${mode === 'BUS' ? 'active' : ''}" data-plan-filter="BUS">🚌 巴士方案 (${busPlans.length})</button>` : ''}
+    </div>
+  `;
+
+  const medals = ['🥇 推薦 1', '🥈 方案 2', '🥉 方案 3'];
+  const gUrl = buildTransitMapsUrl(origin, dest);
+
+  const cardsHtml = shownPlans
+    .map((plan, idx) => {
+      const summaryParts = [];
+      for (const leg of plan.legs) {
+        if (leg.kind === 'walk') {
+          if (leg.meters >= 60) {
+            summaryParts.push(`<span>🚶 ${leg.mins}分</span>`);
+          }
+        } else if (leg.kind === 'bus') {
+          summaryParts.push(`<span class="op-badge op-${esc(leg.operator)}">${esc(leg.operatorLabel)} ${esc(leg.route)}</span>`);
+        } else if (leg.kind === 'mtr') {
+          const info = getMtrLineInfo(leg.line);
+          summaryParts.push(`<span class="op-badge" style="background:${info.color};color:#fff;">${esc(info.nameZh)}</span>`);
+        }
+      }
+
+      const stepsHtml = plan.legs
+        .map((leg) => {
+          if (leg.kind === 'walk') {
+            return `
+              <div class="plan-step">
+                <span class="plan-step-icon">${leg.isTransfer ? '🔄' : '🚶'}</span>
+                <div class="plan-step-body">
+                  <div class="plan-step-title">${leg.isTransfer ? '步行轉乘' : '步行'} ${esc(formatDist(leg.meters))}（約 ${leg.mins} 分鐘）</div>
+                  <div class="plan-step-sub">前往 ${esc(leg.toName)}</div>
+                </div>
+              </div>
+            `;
+          }
+          if (leg.kind === 'bus') {
+            const poleHtml = leg.fromPole ? `<span class="stop-code-badge pole">${esc(leg.fromPole)}</span>` : leg.operator === 'MTRB' ? `<span class="stop-code-badge mtrb">${esc(leg.fromStop.stopId)}</span>` : '';
+            const etaHtml = leg.liveEtaText
+              ? `<span class="plan-live-pill">下班車 ${esc(leg.liveEtaText)}${leg.liveEtaClock ? ` (${esc(leg.liveEtaClock)})` : ''}</span>`
+              : '';
+            return `
+              <div class="plan-step">
+                <span class="plan-step-icon">🚌</span>
+                <div class="plan-step-body">
+                  <div class="plan-step-title">
+                    <span class="op-badge op-${esc(leg.operator)}">${esc(leg.operatorLabel)} ${esc(leg.route)}</span>
+                    <span>往 ${esc(leg.destZh)}</span>
+                    ${etaHtml}
+                  </div>
+                  <div class="plan-step-sub">
+                    上車：${esc(leg.fromStop.nameZh)} ${poleHtml} → 下車：${esc(leg.toStop.nameZh)}（${leg.stops} 個站 · 約 ${leg.mins} 分鐘）
+                  </div>
+                </div>
+              </div>
+            `;
+          }
+          if (leg.kind === 'mtr') {
+            const info = getMtrLineInfo(leg.line);
+            const etaHtml = leg.liveEtaText
+              ? `<span class="plan-live-pill">下班車 ${esc(leg.liveEtaText)}${leg.livePlat ? ` · ${esc(leg.livePlat)}號月台` : ''}</span>`
+              : '';
+            return `
+              <div class="plan-step">
+                <span class="plan-step-icon">🚇</span>
+                <div class="plan-step-body">
+                  <div class="plan-step-title">
+                    <span class="op-badge" style="background:${info.color};color:#fff;">${esc(info.nameZh)}</span>
+                    <span>${esc(getMtrStationZh(leg.fromSta))}站 → ${esc(getMtrStationZh(leg.toSta))}站</span>
+                    ${etaHtml}
+                  </div>
+                  <div class="plan-step-sub">${leg.stops} 個站 · 約 ${leg.mins} 分鐘</div>
+                </div>
+              </div>
+            `;
+          }
+          return '';
+        })
+        .join('');
+
+      return `
+        <article class="plan-card ${idx === 0 ? 'best' : ''}">
+          <div class="plan-head">
+            <div class="plan-badges">
+              <span class="plan-rank">${medals[idx] || `方案 ${idx + 1}`}</span>
+              <span class="plan-cat">${esc(plan.category)}</span>
+              <span class="plan-cat">${plan.transfers === 0 ? '免轉車' : `轉乘 ${plan.transfers} 次`}</span>
+            </div>
+            <div class="plan-time-col">
+              <div class="plan-total-min">約 ${plan.totalMins} 分鐘</div>
+              <div class="plan-walk-meta">🚶 總步行 ${esc(formatDist(plan.totalWalkMeters))} · 約 ${plan.totalWalkMins} 分鐘</div>
+            </div>
+          </div>
+          <div class="plan-summary-strip">${summaryParts.join('<span class="plan-arrow">→</span>')}</div>
+          <div class="plan-steps">${stepsHtml}</div>
+          <div class="plan-footer">
+            <span class="eta-clock">✓ 符合步行 ≤ 2 公里 / 30 分鐘</span>
+            <a class="maps-link-btn" href="${esc(gUrl)}" target="_blank" rel="noopener noreferrer">🗺️ Google Maps 路線</a>
+          </div>
+        </article>
+      `;
+    })
+    .join('');
+
+  els.plannerResults.innerHTML = filterBarHtml + cardsHtml;
+}
+
+async function runRoutePlanner() {
+  const origText = els.plannerOriginInput.value.trim();
+  const destText = els.plannerDestInput.value.trim();
+
+  if (!state.plannerUseGps && !origText) {
+    showToast('請輸入出發地點，或按「📍 用 GPS 定位」');
+    els.plannerOriginInput.focus();
+    return;
+  }
+  if (!destText) {
+    showToast('請輸入你想去嘅目的地');
+    els.plannerDestInput.focus();
+    return;
+  }
+
+  els.plannerOriginSuggest.classList.add('hidden');
+  els.plannerDestSuggest.classList.add('hidden');
+  state.plannerLoading = true;
+  els.btnPlannerGo.disabled = true;
+  els.btnPlannerGo.textContent = '計算最佳路線中...';
+  els.plannerStatus.textContent = '正在解析起點與目的地座標...';
+  els.plannerStatus.classList.remove('hidden');
+  els.plannerResults.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
+
+  try {
+    let origin = state.plannerOrigin;
+    if (!origin || (!state.plannerUseGps && origin.name !== origText)) {
+      const hits = await searchHkPlaces(origText);
+      if (!hits.length) {
+        throw new Error(`搵唔到出發地點「${origText}」，請試輸入較完整嘅香港大廈、商場、街名或港鐵站名`);
+      }
+      origin = hits[0];
+      state.plannerOrigin = origin;
+      els.plannerOriginInput.value = origin.name;
+      els.plannerOriginClear.classList.remove('hidden');
+    }
+
+    let dest = state.plannerDest;
+    if (!dest || dest.name !== destText) {
+      const hits = await searchHkPlaces(destText);
+      if (!hits.length) {
+        throw new Error(`搵唔到目的地「${destText}」，請試輸入較完整嘅香港大廈、商場、街名或港鐵站名`);
+      }
+      dest = hits[0];
+      state.plannerDest = dest;
+      els.plannerDestInput.value = dest.name;
+      els.plannerDestClear.classList.remove('hidden');
+    }
+
+    const resultObj = await planTop3Routes(origin, dest, (msg) => {
+      els.plannerStatus.textContent = msg;
+    });
+    state.plannerModeFilter = 'TOP3';
+    state.plannerPlans = resultObj;
+    renderPlannerResults(origin, dest, resultObj);
+  } catch (err) {
+    els.plannerStatus.classList.add('hidden');
+    els.plannerResults.innerHTML = `
+      <div class="empty-state">
+        <h3>搜尋路線未能完成</h3>
+        <p>${esc(err.message || '請稍後再試')}</p>
+      </div>
+    `;
+  } finally {
+    state.plannerLoading = false;
+    els.btnPlannerGo.disabled = false;
+    els.btnPlannerGo.textContent = '🔍 搜尋最佳 3 條路線';
+  }
+}
+
+// =========================
 // GLOBAL REFRESH & TIMER
 // =========================
 async function refreshCurrentView() {
@@ -1653,9 +1989,27 @@ function bindEvents() {
     showToast('已更新實時到站時間');
   });
 
-  els.btnTheme.addEventListener('click', () => {
-    const cur = document.documentElement.getAttribute('data-theme');
-    applyTheme(cur === 'light' ? 'dark' : 'light');
+  els.btnTheme.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const isHidden = els.themePopover.classList.toggle('hidden');
+    els.btnTheme.setAttribute('aria-expanded', String(!isHidden));
+  });
+
+  els.themePopover.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-pick-theme]');
+    if (!btn) return;
+    const key = btn.dataset.pickTheme;
+    applyTheme(key);
+    els.themePopover.classList.add('hidden');
+    els.btnTheme.setAttribute('aria-expanded', 'false');
+    showToast(`已切換：${THEME_META[key]?.label || key}`);
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!els.themePopover.classList.contains('hidden') && !e.target.closest('.theme-menu-wrap')) {
+      els.themePopover.classList.add('hidden');
+      els.btnTheme.setAttribute('aria-expanded', 'false');
+    }
   });
 
   // Bookmarks interactions
@@ -1706,7 +2060,7 @@ function bindEvents() {
     if (state.nearbyCoords) {
       loadNearbyAtCoords(state.nearbyCoords.lat, state.nearbyCoords.lng, state.nearbyCoords.label);
     } else {
-      els.nearbySubtitle.textContent = `顯示附近 ${state.nearbyRadius >= 1000 ? '1 公里' : `${state.nearbyRadius}m`} 內的九巴／龍運、港鐵巴士及港鐵站`;
+      els.nearbySubtitle.textContent = `顯示附近 ${state.nearbyRadius >= 1000 ? '1 公里' : `${state.nearbyRadius} 米`} 內的九巴／龍運、港鐵巴士及港鐵站`;
       renderNearbyStops();
     }
   });
@@ -1917,6 +2271,173 @@ function bindEvents() {
     updateBookmarkBadge();
     updateMtrBookmarkBtn();
     showToast(res.added ? `已收藏 ${getStationName(sta)}站` : '已取消收藏');
+  });
+
+  // Point-to-Point Route Planner interactions
+  let origSuggestTimer = null;
+  let destSuggestTimer = null;
+
+  els.plannerOriginInput.addEventListener('input', (e) => {
+    const val = e.target.value;
+    if (state.plannerUseGps) {
+      state.plannerUseGps = false;
+      updatePlannerGpsUi();
+    }
+    state.plannerOrigin = null;
+    els.plannerOriginClear.classList.toggle('hidden', !val);
+    clearTimeout(origSuggestTimer);
+    if (!val.trim()) {
+      els.plannerOriginSuggest.classList.add('hidden');
+      return;
+    }
+    origSuggestTimer = setTimeout(async () => {
+      const hits = await searchHkPlaces(val);
+      if (els.plannerOriginInput.value !== val) return;
+      state.plannerOriginSuggests = hits;
+      renderSuggestDropdown(els.plannerOriginSuggest, hits, 'origin');
+    }, 280);
+  });
+
+  els.plannerDestInput.addEventListener('input', (e) => {
+    const val = e.target.value;
+    state.plannerDest = null;
+    els.plannerDestClear.classList.toggle('hidden', !val);
+    clearTimeout(destSuggestTimer);
+    if (!val.trim()) {
+      els.plannerDestSuggest.classList.add('hidden');
+      return;
+    }
+    destSuggestTimer = setTimeout(async () => {
+      const hits = await searchHkPlaces(val);
+      if (els.plannerDestInput.value !== val) return;
+      state.plannerDestSuggests = hits;
+      renderSuggestDropdown(els.plannerDestSuggest, hits, 'dest');
+    }, 280);
+  });
+
+  els.plannerOriginClear.addEventListener('click', () => {
+    state.plannerUseGps = false;
+    state.plannerOrigin = null;
+    updatePlannerGpsUi();
+    els.plannerOriginInput.value = '';
+    els.plannerOriginClear.classList.add('hidden');
+    els.plannerOriginSuggest.classList.add('hidden');
+    els.plannerOriginInput.focus();
+  });
+
+  els.plannerDestClear.addEventListener('click', () => {
+    state.plannerDest = null;
+    els.plannerDestInput.value = '';
+    els.plannerDestClear.classList.add('hidden');
+    els.plannerDestSuggest.classList.add('hidden');
+    els.plannerDestInput.focus();
+  });
+
+  const handleSuggestPick = (e) => {
+    const btn = e.target.closest('[data-pick-role]');
+    if (!btn) return;
+    const role = btn.dataset.pickRole;
+    const idx = Number(btn.dataset.pickIdx);
+    if (role === 'origin') {
+      const p = state.plannerOriginSuggests[idx];
+      if (!p) return;
+      state.plannerUseGps = false;
+      updatePlannerGpsUi();
+      state.plannerOrigin = p;
+      els.plannerOriginInput.value = p.name;
+      els.plannerOriginClear.classList.remove('hidden');
+      els.plannerOriginSuggest.classList.add('hidden');
+    } else {
+      const p = state.plannerDestSuggests[idx];
+      if (!p) return;
+      state.plannerDest = p;
+      els.plannerDestInput.value = p.name;
+      els.plannerDestClear.classList.remove('hidden');
+      els.plannerDestSuggest.classList.add('hidden');
+    }
+  };
+  els.plannerOriginSuggest.addEventListener('click', handleSuggestPick);
+  els.plannerDestSuggest.addEventListener('click', handleSuggestPick);
+
+  els.btnPlannerGps.addEventListener('click', async () => {
+    if (state.plannerUseGps) {
+      state.plannerUseGps = false;
+      state.plannerOrigin = null;
+      updatePlannerGpsUi();
+      els.plannerOriginInput.value = '';
+      els.plannerOriginClear.classList.add('hidden');
+      els.plannerOriginInput.focus();
+      showToast('已切換為手動輸入出發地點');
+      return;
+    }
+
+    els.btnPlannerGps.disabled = true;
+    els.btnPlannerGps.textContent = '定位中...';
+    showToast('📍 正在取得你嘅現在位置...');
+    try {
+      const pos = await getCurrentPositionSafe();
+      state.plannerUseGps = true;
+      state.plannerOrigin = {
+        name: '目前位置（GPS）',
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+      };
+      els.plannerOriginInput.value = '📍 目前位置（GPS）';
+      els.plannerOriginClear.classList.remove('hidden');
+      els.plannerOriginSuggest.classList.add('hidden');
+      showToast('已用 GPS 鎖定出發地點');
+    } catch (err) {
+      showToast(formatGeoError(err));
+    } finally {
+      els.btnPlannerGps.disabled = false;
+      updatePlannerGpsUi();
+    }
+  });
+
+  els.btnPlannerSwap.addEventListener('click', () => {
+    const oldOrig = state.plannerOrigin;
+    const oldOrigVal = els.plannerOriginInput.value;
+    state.plannerUseGps = false;
+    updatePlannerGpsUi();
+    state.plannerOrigin = state.plannerDest;
+    state.plannerDest = oldOrig;
+    els.plannerOriginInput.value = els.plannerDestInput.value;
+    els.plannerDestInput.value = oldOrigVal.replace(/^📍\s*/, '');
+    els.plannerOriginClear.classList.toggle('hidden', !els.plannerOriginInput.value);
+    els.plannerDestClear.classList.toggle('hidden', !els.plannerDestInput.value);
+  });
+
+  els.btnPlannerGo.addEventListener('click', runRoutePlanner);
+
+  [els.plannerOriginInput, els.plannerDestInput].forEach((inp) => {
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        runRoutePlanner();
+      }
+    });
+  });
+
+  els.plannerResults.addEventListener('click', (e) => {
+    const filterBtn = e.target.closest('[data-plan-filter]');
+    if (filterBtn && state.plannerPlans && state.plannerOrigin && state.plannerDest) {
+      state.plannerModeFilter = filterBtn.dataset.planFilter;
+      renderPlannerResults(state.plannerOrigin, state.plannerDest, state.plannerPlans);
+      return;
+    }
+
+    const exBtn = e.target.closest('[data-planner-example]');
+    if (!exBtn) return;
+    const [o, d] = exBtn.dataset.plannerExample.split('|');
+    state.plannerUseGps = false;
+    updatePlannerGpsUi();
+    state.plannerOrigin = null;
+    state.plannerDest = null;
+    els.plannerOriginInput.value = o;
+    els.plannerDestInput.value = d;
+    els.plannerOriginClear.classList.remove('hidden');
+    els.plannerDestClear.classList.remove('hidden');
+    runRoutePlanner();
   });
 
   // Copy stop code handler (global delegation)

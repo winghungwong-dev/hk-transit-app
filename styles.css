@@ -1,47 +1,139 @@
-:root {
-  --bg: #0b1120;
-  --bg-elev: #111a2e;
-  --bg-card: #162036;
-  --bg-card-hover: #1c2945;
-  --border: rgba(148, 163, 184, 0.16);
+/* Default = Theme B (LED Night) tokens, overridden cleanly by data-theme="signboard" (A) | "led" (B) | "bento" (C) */
+:root,
+[data-theme="led"] {
+  --bg: #05080f;
+  --bg-elev: #0a101d;
+  --bg-card: #0c1322;
+  --bg-card-hover: #131e36;
+  --border: rgba(148, 163, 184, 0.18);
   --text: #f8fafc;
   --text-muted: #94a3b8;
   --text-soft: #cbd5e1;
-  --accent: #ef4444;
-  --accent-soft: rgba(239, 68, 68, 0.16);
-  --green: #22c55e;
-  --green-soft: rgba(34, 197, 94, 0.16);
-  --amber: #f59e0b;
-  --amber-soft: rgba(245, 158, 11, 0.16);
+  --accent: #f59e0b;
+  --accent-fg: #05080f;
+  --accent-soft: rgba(245, 158, 11, 0.16);
+  --green: #34d399;
+  --green-soft: rgba(52, 211, 153, 0.16);
+  --amber: #fbbf24;
+  --amber-soft: rgba(251, 191, 36, 0.16);
   --kmb: #dc2626;
   --ctb: #eab308;
   --ctb-text: #111827;
   --nlb: #0d9488;
   --gmb: #16a34a;
   --mtrb: #1d4ed8;
-  --shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
-  --radius: 16px;
-  --radius-sm: 11px;
+  --shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  --radius: 11px;
+  --radius-sm: 9px;
   --nav-h: 68px;
   --header-h: 62px;
 }
 
-[data-theme="light"] {
-  --bg: #f1f5f9;
+/* Theme A: 港鐵站牌極簡風 (HK Transit Signboard / Swiss iOS) */
+[data-theme="signboard"] {
+  --bg: #f8fafc;
   --bg-elev: #ffffff;
   --bg-card: #ffffff;
-  --bg-card-hover: #f8fafc;
-  --border: rgba(15, 23, 42, 0.1);
+  --bg-card-hover: #f1f5f9;
+  --border: #e2e8f0;
   --text: #0f172a;
   --text-muted: #64748b;
   --text-soft: #334155;
   --accent: #dc2626;
+  --accent-fg: #ffffff;
   --accent-soft: rgba(220, 38, 38, 0.1);
   --green: #15803d;
-  --green-soft: rgba(21, 128, 61, 0.12);
+  --green-soft: rgba(21, 128, 61, 0.11);
   --amber: #b45309;
-  --amber-soft: rgba(180, 83, 9, 0.12);
-  --shadow: 0 6px 20px rgba(15, 23, 42, 0.06);
+  --amber-soft: rgba(180, 83, 9, 0.11);
+  --shadow: 0 2px 6px rgba(15, 23, 42, 0.04);
+  --radius: 14px;
+  --radius-sm: 11px;
+}
+
+/* Theme C: 柔和 Bento 卡片風 (Soft Warm Bento Cards) */
+[data-theme="bento"] {
+  --bg: #f3f0ea;
+  --bg-elev: #ffffff;
+  --bg-card: #ffffff;
+  --bg-card-hover: #faf8f5;
+  --border: rgba(28, 25, 23, 0.08);
+  --text: #1c1917;
+  --text-muted: #78716c;
+  --text-soft: #44403c;
+  --accent: #e11d48;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(225, 29, 72, 0.1);
+  --green: #059669;
+  --green-soft: rgba(5, 150, 105, 0.12);
+  --amber: #d97706;
+  --amber-soft: rgba(217, 119, 6, 0.12);
+  --shadow: 0 10px 26px rgba(28, 25, 23, 0.07);
+  --radius: 22px;
+  --radius-sm: 16px;
+}
+
+/* Theme-specific signature details */
+[data-theme="led"] .eta-min,
+[data-theme="led"] .bm-eta-box .big,
+[data-theme="led"] .nearby-eta-primary,
+[data-theme="led"] .plan-total-min,
+[data-theme="led"] .route-num,
+[data-theme="led"] .detail-route-num {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, monospace;
+}
+
+[data-theme="led"] .eta-min.imminent,
+[data-theme="led"] .bm-eta-box .big.imminent,
+[data-theme="led"] .nearby-eta-primary.imminent {
+  text-shadow: 0 0 10px rgba(251, 191, 36, 0.45);
+}
+
+[data-theme="led"] .eta-min.soon,
+[data-theme="led"] .bm-eta-box .big.soon,
+[data-theme="led"] .nearby-eta-primary.soon {
+  text-shadow: 0 0 10px rgba(52, 211, 153, 0.4);
+}
+
+[data-theme="led"] .bm-card {
+  border-left: 3px solid var(--accent);
+}
+
+[data-theme="led"] .btn-primary,
+[data-theme="led"] .radius-btn.active {
+  color: #05080f;
+}
+
+[data-theme="signboard"] .filter-pill.active {
+  background: #0f172a;
+  color: #ffffff;
+  border-color: #0f172a;
+}
+
+[data-theme="bento"] .bottom-nav {
+  border-radius: 22px 22px 0 0;
+  box-shadow: 0 -8px 24px rgba(28, 25, 23, 0.07);
+}
+
+[data-theme="bento"] .filter-pill.active {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: var(--accent);
+}
+
+[data-theme="signboard"] .maps-link-btn,
+[data-theme="signboard"] .maps-chip,
+[data-theme="bento"] .maps-link-btn,
+[data-theme="bento"] .maps-chip {
+  color: #1d4ed8;
+  background: rgba(37, 99, 235, 0.1);
+  border-color: rgba(37, 99, 235, 0.25);
+}
+
+[data-theme="signboard"] .stop-code-badge.mtrb,
+[data-theme="bento"] .stop-code-badge.mtrb {
+  color: #1d4ed8;
+  background: rgba(29, 78, 216, 0.1);
 }
 
 * {
@@ -1283,7 +1375,7 @@ a.mini-btn {
   max-width: 760px;
   z-index: 40;
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(4, 1fr);
   background: color-mix(in srgb, var(--bg-elev) 94%, transparent);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
@@ -1623,6 +1715,402 @@ a.mini-btn {
 
 .stop-eta-drawer.nearby-drawer {
   padding-left: 14px;
+}
+
+/* Point-to-Point Route Planner */
+.planner-card {
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  padding: 14px;
+  box-shadow: var(--shadow);
+  margin-bottom: 14px;
+}
+
+.planner-inputs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.planner-field {
+  position: relative;
+}
+
+.planner-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.planner-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: var(--text-soft);
+}
+
+.pin-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.pin-orig { background: var(--green); }
+.pin-dest { background: var(--accent); }
+
+.planner-gps-btn.active {
+  background: var(--green-soft);
+  border-color: var(--green);
+  color: var(--green);
+}
+
+.planner-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.planner-input-wrap input {
+  width: 100%;
+  height: 44px;
+  padding: 0 38px 0 13px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 16px;
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.planner-input-wrap input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.planner-swap-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0;
+}
+
+.planner-divider {
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.planner-swap-btn {
+  font-size: 0.76rem;
+  padding: 4px 10px;
+}
+
+.suggest-list {
+  margin-top: 4px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.suggest-item {
+  width: 100%;
+  text-align: left;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  padding: 10px 12px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.suggest-item:last-child {
+  border-bottom: none;
+}
+
+.suggest-item:hover {
+  background: var(--bg-card-hover);
+}
+
+.suggest-name {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.suggest-sub {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.planner-go-btn {
+  width: 100%;
+  margin-top: 12px;
+  height: 46px;
+  font-size: 0.95rem;
+}
+
+.planner-rule-note {
+  margin-top: 9px;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+/* Route Plan Result Cards */
+.plan-card {
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.plan-card.best {
+  border-color: color-mix(in srgb, var(--green) 50%, var(--border));
+}
+
+.plan-head {
+  padding: 13px 14px 10px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.plan-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.plan-rank {
+  font-size: 0.78rem;
+  font-weight: 800;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.plan-card.best .plan-rank {
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.plan-cat {
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--bg-elev);
+  color: var(--text-soft);
+  border: 1px solid var(--border);
+}
+
+.plan-time-col {
+  text-align: right;
+}
+
+.plan-total-min {
+  font-size: 1.25rem;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.plan-walk-meta {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.plan-summary-strip {
+  padding: 0 14px 10px;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.plan-arrow {
+  color: var(--text-muted);
+  font-size: 0.74rem;
+}
+
+.plan-steps {
+  border-top: 1px solid var(--border);
+  padding: 10px 14px 12px;
+  background: color-mix(in srgb, var(--bg) 38%, var(--bg-card));
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.plan-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.plan-step-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.82rem;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.plan-step-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.plan-step-title {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.plan-step-sub {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.plan-live-pill {
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.plan-footer {
+  padding: 9px 14px 12px;
+  border-top: 1px dashed var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* Theme Switcher Popover (A / B / C) */
+.theme-menu-wrap {
+  position: relative;
+}
+
+.theme-btn-label {
+  font-size: 0.74rem;
+  font-weight: 800;
+}
+
+.theme-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 224px;
+  z-index: 50;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.25);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.theme-opt {
+  width: 100%;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  border-radius: 11px;
+  padding: 9px 10px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.theme-opt:hover {
+  background: var(--bg-card-hover);
+}
+
+.theme-opt.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+
+.theme-swatch {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  flex-shrink: 0;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.72rem;
+  font-weight: 900;
+}
+
+.swatch-a { background: #f8fafc; color: #0f172a; }
+.swatch-b { background: #05080f; color: #fbbf24; }
+.swatch-c { background: #f3f0ea; color: #e11d48; }
+
+.theme-opt-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.theme-opt-title {
+  font-size: 0.82rem;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.theme-opt-sub {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  margin-top: 1px;
+}
+
+.theme-opt-check {
+  font-size: 0.85rem;
+  font-weight: 900;
+  color: var(--accent);
 }
 
 /* Skeleton shimmer */
