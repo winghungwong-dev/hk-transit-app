@@ -1764,6 +1764,11 @@ a.mini-btn {
 .pin-orig { background: var(--green); }
 .pin-dest { background: var(--accent); }
 
+.planner-gps-btn {
+  min-height: 36px;
+  padding: 6px 12px;
+}
+
 .planner-gps-btn.active {
   background: var(--green-soft);
   border-color: var(--green);

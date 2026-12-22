@@ -1,17 +1,17 @@
-const CACHE_NAME = 'hk-transit-shell-v19';
+const CACHE_NAME = 'hk-transit-shell-v20';
 const SHELL_ASSETS = [
   './',
   './index.html',
-  './styles.css?v=19',
+  './styles.css?v=20',
   './manifest.webmanifest',
   './icon.svg',
-  './js/mtr-data.js?v=19',
-  './js/mtr-bus-data.js?v=19',
-  './js/ctb-nlb-data.js?v=19',
-  './js/api.js?v=19',
-  './js/planner.js?v=19',
-  './js/storage.js?v=19',
-  './js/app.js?v=19',
+  './js/mtr-data.js?v=20',
+  './js/mtr-bus-data.js?v=20',
+  './js/ctb-nlb-data.js?v=20',
+  './js/api.js?v=20',
+  './js/planner.js?v=20',
+  './js/storage.js?v=20',
+  './js/app.js?v=20',
 ];
 
 self.addEventListener('install', (event) => {
@@ -31,7 +31,12 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   // Always fetch live transit APIs directly from network
-  if (url.hostname.endsWith('gov.hk') || url.hostname.endsWith('kmb.hk') || url.hostname.endsWith('komoot.io')) {
+  if (
+    url.hostname.endsWith('gov.hk') ||
+    url.hostname.endsWith('kmb.hk') ||
+    url.hostname.endsWith('komoot.io') ||
+    url.hostname.endsWith('openstreetmap.org')
+  ) {
     return;
   }
   event.respondWith(

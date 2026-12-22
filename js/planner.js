@@ -2,20 +2,21 @@
 // Covers: MTR (10 lines) + KMB/LWB + Citybus (CTB) + NLB + MTR Bus/Feeder Bus + Walking
 // Strict walking cap: total walk <= 2000m AND <= 30 minutes
 
-import { MTR_LINES, MTR_LINE_MAP, MTR_STATIONS, getStationName } from './mtr-data.js?v=19';
-import { MTR_BUS_ROUTES } from './mtr-bus-data.js?v=19';
-import { TD_BUS_STOPS, TD_BUS_ROUTES } from './ctb-nlb-data.js?v=19';
+import { MTR_LINES, MTR_LINE_MAP, MTR_STATIONS, getStationName } from './mtr-data.js?v=20';
+import { MTR_BUS_ROUTES } from './mtr-bus-data.js?v=20';
+import { TD_BUS_STOPS, TD_BUS_ROUTES } from './ctb-nlb-data.js?v=20';
 import {
   getKmbStopMap,
   loadKmbRoutes,
   fetchBusEta,
   fetchMtrSchedule,
   getCachedKmbPole,
-} from './api.js?v=19';
+} from './api.js?v=20';
 
 const KMB_ALL_ROUTESTOPS_URL = 'https://data.etabus.gov.hk/v1/transport/kmb/route-stop';
 const HK_GEO_SEARCH_URL = 'https://www.map.gov.hk/gs/api/v1.0.0/locationSearch';
 const PHOTON_SEARCH_URL = 'https://photon.komoot.io/api/';
+const NOMINATIM_SEARCH_URL = 'https://nominatim.openstreetmap.org/search';
 
 export const MAX_WALK_METERS = 2000;
 export const MAX_WALK_MINUTES = 30;
@@ -89,89 +90,187 @@ function estimateWalk(lat1, lng1, lat2, lng2) {
 }
 
 /**
- * Search Hong Kong places (official Lands Dept map.gov.hk + local MTR stations + Photon fallback)
- * Returns [{ name, sub, lat, lng, source }]
+ * Search Hong Kong places:
+ * 1) Instant local MTR stations + 3,600+ bundled CTB/NLB/MTR Bus stops + KMB stops (if loaded)
+ * 2) Official HK Lands Department GeoInfo API (map.gov.hk)
+ * 3) Photon OSM (strictly bounded to Hong Kong bbox)
+ * 4) Nominatim OSM HK fallback
+ * Returns ranked [{ name, sub, lat, lng, source }]
  */
 export async function searchHkPlaces(query) {
-  const q = (query || '').trim();
+  const q = (query || '').replace(/^📍\s*/, '').trim();
   if (!q) return [];
   const qLow = q.toLowerCase();
+  const qCompact = qLow.replace(/\s+/g, '');
 
-  const results = [];
+  const scored = [];
   const seen = new Set();
-  const pushUnique = (item) => {
+  const pushUnique = (item, score = 50) => {
     if (!Number.isFinite(item.lat) || !Number.isFinite(item.lng)) return;
     // Keep strictly inside Hong Kong bounding box
     if (item.lat < 22.12 || item.lat > 22.58 || item.lng < 113.80 || item.lng > 114.48) return;
     const key = `${item.name}|${item.lat.toFixed(3)}|${item.lng.toFixed(3)}`;
     if (seen.has(key)) return;
     seen.add(key);
-    results.push(item);
+    scored.push({ item, score });
   };
 
-  // 1. Instant local match on MTR stations (e.g. 旺角站, MOK, 尖沙咀)
+  // 1A. Instant local match on MTR stations (highest priority for exact station/district names like Central, 旺角, 元朗)
   for (const [code, s] of Object.entries(MTR_STATIONS)) {
-    const zhStation = `${s.zh}站`;
-    const hay = `${s.zh} ${zhStation} ${s.en} ${code}`.toLowerCase();
-    if (
-      s.zh.toLowerCase() === qLow ||
-      zhStation.toLowerCase() === qLow ||
-      code.toLowerCase() === qLow ||
-      hay.includes(qLow)
-    ) {
-      pushUnique({
-        name: `${s.zh}港鐵站`,
-        sub: `${s.en} MTR Station (${code})`,
-        lat: s.lat,
-        lng: s.lng,
-        source: 'MTR',
-      });
+    const zh = s.zh.toLowerCase();
+    const zhStation = `${zh}站`;
+    const zhMtr = `${zh}港鐵站`;
+    const en = s.en.toLowerCase();
+    const cLow = code.toLowerCase();
+    let sc = 0;
+    if (qLow === zh || qLow === zhStation || qLow === zhMtr || qLow === en || qLow === cLow) {
+      sc = 110;
+    } else if (zhStation.startsWith(qLow) || en.startsWith(qLow)) {
+      sc = 85;
+    } else if (`${zh} ${zhStation} ${en} ${cLow}`.includes(qLow)) {
+      sc = 65;
+    }
+    if (sc > 0) {
+      pushUnique(
+        {
+          name: `${s.zh}港鐵站`,
+          sub: `${s.en} MTR Station (${code})`,
+          lat: s.lat,
+          lng: s.lng,
+          source: 'MTR',
+        },
+        sc
+      );
     }
   }
 
-  // 2. Official Hong Kong Lands Department GeoInfo Location Search (CORS enabled!)
-  try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 7000);
-    const res = await fetch(`${HK_GEO_SEARCH_URL}?q=${encodeURIComponent(q)}`, { signal: ctrl.signal });
-    clearTimeout(t);
-    if (res.ok) {
-      const arr = await res.json();
-      if (Array.isArray(arr)) {
-        for (const row of arr.slice(0, 8)) {
-          if (Number.isFinite(Number(row.x)) && Number.isFinite(Number(row.y))) {
-            const { lat, lng } = hk80ToWgs84(Number(row.x), Number(row.y));
-            const name = row.nameZH || row.nameEN || row.addressZH || q;
-            const sub = [row.districtZH, row.addressZH || row.addressEN].filter(Boolean).join(' · ');
-            pushUnique({ name, sub, lat, lng, source: 'HKGEO' });
-          }
+  // 1B. Instant local match on bundled CTB/NLB/MTR Bus stop names (covers estates, malls, beaches, termini!)
+  let localBusHits = 0;
+  for (const [, info] of Object.entries(TD_BUS_STOPS)) {
+    const [lat, lng, nameZh] = info;
+    const nLow = (nameZh || '').toLowerCase();
+    if (!nLow) continue;
+    let sc = 0;
+    if (nLow === qLow) sc = 96;
+    else if (nLow.startsWith(qLow)) sc = 76;
+    else if (nLow.includes(qLow) || nLow.replace(/\s+/g, '').includes(qCompact)) sc = 56;
+    if (sc > 0) {
+      pushUnique({ name: nameZh, sub: '香港巴士站', lat, lng, source: 'STOP' }, sc);
+      if (++localBusHits >= 8) break;
+    }
+  }
+
+  if (localBusHits < 5) {
+    for (const r of MTR_BUS_ROUTES) {
+      for (const s of r.stops) {
+        const hay = `${s.nameZh} ${s.nameEn}`.toLowerCase();
+        if (hay.includes(qLow)) {
+          const exact = s.nameZh.toLowerCase() === qLow || s.nameEn.toLowerCase() === qLow;
+          pushUnique(
+            { name: s.nameZh, sub: `港鐵巴士站 · ${s.nameEn}`, lat: s.lat, lng: s.lng, source: 'STOP' },
+            exact ? 94 : 60
+          );
+          if (++localBusHits >= 8) break;
         }
       }
+      if (localBusHits >= 8) break;
     }
-  } catch {
-    // Fall through to Photon
   }
 
-  // 3. Fallback to Photon OSM geocoder biased to HK if few results
-  if (results.length < 3) {
+  // 1C. Also search KMB master stop map if already in memory (0ms)
+  if (transitGraphMem?.allBusStops && localBusHits < 8) {
+    for (const s of transitGraphMem.allBusStops.values()) {
+      const nLow = (s.nameZh || '').toLowerCase();
+      if (nLow === qLow || nLow.includes(qLow)) {
+        pushUnique(
+          { name: s.nameZh, sub: '香港巴士站', lat: s.lat, lng: s.lng, source: 'STOP' },
+          nLow === qLow ? 95 : 58
+        );
+        if (++localBusHits >= 10) break;
+      }
+    }
+  }
+
+  // 2 & 3. Query HK Lands Dept (map.gov.hk) and Photon (HK bbox) in parallel so one slow service never stalls search!
+  const hkGeoTask = (async () => {
     try {
       const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 6000);
+      const t = setTimeout(() => ctrl.abort(), 5500);
+      const res = await fetch(`${HK_GEO_SEARCH_URL}?q=${encodeURIComponent(q)}`, { signal: ctrl.signal });
+      clearTimeout(t);
+      if (!res.ok) return [];
+      const arr = await res.json();
+      if (!Array.isArray(arr)) return [];
+      const out = [];
+      for (let i = 0; i < Math.min(arr.length, 10); i++) {
+        const row = arr[i];
+        if (Number.isFinite(Number(row.x)) && Number.isFinite(Number(row.y))) {
+          const { lat, lng } = hk80ToWgs84(Number(row.x), Number(row.y));
+          const name = (row.nameZH || row.nameEN || row.addressZH || q).trim();
+          const nameLow = name.toLowerCase();
+          const enLow = (row.nameEN || '').toLowerCase();
+          const sub = [row.districtZH, row.addressZH || row.addressEN].filter(Boolean).join(' · ');
+          let sc = 80 - i * 2;
+          if (nameLow === qLow || enLow === qLow) sc = 104 - i;
+          else if (nameLow.startsWith(qLow) || enLow.startsWith(qLow)) sc = 90 - i;
+          out.push({ item: { name, sub, lat, lng, source: 'HKGEO' }, score: sc });
+        }
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  })();
+
+  const photonTask = (async () => {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 4500);
       const res = await fetch(
-        `${PHOTON_SEARCH_URL}?q=${encodeURIComponent(q)}&lat=22.3193&lon=114.1694&limit=5`,
+        `${PHOTON_SEARCH_URL}?q=${encodeURIComponent(q)}&bbox=113.80,22.12,114.48,22.58&lat=22.3193&lon=114.1694&limit=6`,
+        { signal: ctrl.signal }
+      );
+      clearTimeout(t);
+      if (!res.ok) return [];
+      const json = await res.json();
+      const out = [];
+      for (const f of json.features || []) {
+        const coords = f.geometry?.coordinates;
+        if (!coords || coords.length < 2) continue;
+        const [lng, lat] = coords;
+        const p = f.properties || {};
+        const name = (p.name || p.street || q).trim();
+        const sub = [p.district, p.locality, p.street].filter(Boolean).join(' · ');
+        const exact = name.toLowerCase() === qLow;
+        out.push({ item: { name, sub, lat, lng, source: 'OSM' }, score: exact ? 92 : 62 });
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  })();
+
+  const [geoHits, photonHits] = await Promise.all([hkGeoTask, photonTask]);
+  for (const h of geoHits) pushUnique(h.item, h.score);
+  for (const h of photonHits) pushUnique(h.item, h.score);
+
+  // 4. Final fallback to Nominatim HK if still zero results
+  if (scored.length === 0) {
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 5000);
+      const res = await fetch(
+        `${NOMINATIM_SEARCH_URL}?format=json&countrycodes=hk&limit=5&accept-language=zh-HK&q=${encodeURIComponent(q)}`,
         { signal: ctrl.signal }
       );
       clearTimeout(t);
       if (res.ok) {
-        const json = await res.json();
-        for (const f of json.features || []) {
-          const coords = f.geometry?.coordinates;
-          if (!coords || coords.length < 2) continue;
-          const [lng, lat] = coords;
-          const p = f.properties || {};
-          const name = p.name || p.street || q;
-          const sub = [p.district, p.locality, p.street].filter(Boolean).join(' · ');
-          pushUnique({ name, sub, lat, lng, source: 'OSM' });
+        const arr = await res.json();
+        for (const r of arr || []) {
+          const lat = parseFloat(r.lat);
+          const lng = parseFloat(r.lon);
+          const display = (r.display_name || q).split(',')[0].trim();
+          pushUnique({ name: display, sub: r.display_name || '', lat, lng, source: 'NOM' }, 55);
         }
       }
     } catch {
@@ -179,7 +278,8 @@ export async function searchHkPlaces(query) {
     }
   }
 
-  return results.slice(0, 8);
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, 8).map((s) => s.item);
 }
 
 // =========================

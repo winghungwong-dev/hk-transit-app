@@ -1,4 +1,4 @@
-import { MTR_LINES, MTR_LINE_MAP, MTR_STATIONS, getStationName, getStationEn } from './mtr-data.js?v=19';
+import { MTR_LINES, MTR_LINE_MAP, MTR_STATIONS, getStationName, getStationEn } from './mtr-data.js?v=20';
 import {
   loadAllBusRoutes,
   fetchGmbRouteDirections,
@@ -12,13 +12,13 @@ import {
   fetchMtrBusNearbyStopEta,
   findNearbyStops,
   fetchMtrSchedule,
-} from './api.js?v=19';
+} from './api.js?v=20';
 import {
   searchHkPlaces,
   planTop3Routes,
   getMtrLineInfo,
   getMtrStationZh,
-} from './planner.js?v=19';
+} from './planner.js?v=20';
 import {
   getBookmarks,
   makeBookmarkId,
@@ -31,7 +31,7 @@ import {
   importBookmarksJson,
   getSavedTheme,
   saveTheme,
-} from './storage.js?v=19';
+} from './storage.js?v=20';
 
 // App State
 const state = {
@@ -583,28 +583,84 @@ async function loadNearbyAtCoords(lat, lng, label = '目前位置') {
   }
 }
 
-function queryPositionOnce(options, hardTimeoutMs) {
+// Shared recent GPS cache (persisted in sessionStorage for instant 1-tap reuse across Home & Route Finder)
+let lastGpsFix = null; // { lat, lng, ts }
+try {
+  const savedFix = JSON.parse(sessionStorage.getItem('hk_transit_last_gps_v1') || 'null');
+  if (savedFix && Number.isFinite(savedFix.lat) && Number.isFinite(savedFix.lng)) {
+    lastGpsFix = savedFix;
+  }
+} catch {
+  // Ignore
+}
+
+function recordGpsFix(lat, lng) {
+  lastGpsFix = { lat, lng, ts: Date.now() };
+  try {
+    sessionStorage.setItem('hk_transit_last_gps_v1', JSON.stringify(lastGpsFix));
+  } catch {
+    // Ignore
+  }
+}
+
+function getFreshGpsFix(maxAgeMs = 120000) {
+  if (lastGpsFix && Date.now() - lastGpsFix.ts <= maxAgeMs) {
+    return lastGpsFix;
+  }
+  return null;
+}
+
+/**
+ * Use watchPosition() with automatic clearWatch on first valid fix.
+ * Much more reliable than single-shot getCurrentPosition() on iOS Safari / PWA,
+ * because iOS CoreLocation often returns transient POSITION_UNAVAILABLE (code 2) on cold start.
+ */
+function watchForFirstPosition(options, hardTimeoutMs) {
   return new Promise((resolve, reject) => {
     let settled = false;
+    let watchId = null;
+    let lastTransientErr = null;
+
+    const cleanup = () => {
+      if (watchId != null) {
+        try {
+          navigator.geolocation.clearWatch(watchId);
+        } catch {
+          // Ignore
+        }
+        watchId = null;
+      }
+    };
+
     const watchdog = setTimeout(() => {
       if (settled) return;
       settled = true;
-      reject({ code: 3, message: '定位逾時' });
+      cleanup();
+      reject(lastTransientErr || { code: 3, message: '定位逾時' });
     }, hardTimeoutMs);
 
     try {
-      navigator.geolocation.getCurrentPosition(
+      watchId = navigator.geolocation.watchPosition(
         (pos) => {
           if (settled) return;
           settled = true;
           clearTimeout(watchdog);
+          cleanup();
+          recordGpsFix(pos.coords.latitude, pos.coords.longitude);
           resolve(pos);
         },
         (err) => {
           if (settled) return;
-          settled = true;
-          clearTimeout(watchdog);
-          reject(err);
+          // Permission denied (code 1): fail immediately, do not wait
+          if (err && err.code === 1) {
+            settled = true;
+            clearTimeout(watchdog);
+            cleanup();
+            reject(err);
+            return;
+          }
+          // Transient cold-start GPS errors (code 2/3): remember & keep watching until watchdog expires!
+          lastTransientErr = err;
         },
         options
       );
@@ -612,6 +668,7 @@ function queryPositionOnce(options, hardTimeoutMs) {
       if (!settled) {
         settled = true;
         clearTimeout(watchdog);
+        cleanup();
         reject(err);
       }
     }
@@ -619,30 +676,33 @@ function queryPositionOnce(options, hardTimeoutMs) {
 }
 
 /**
- * Reliable two-stage GPS lookup for iOS Safari / PWA:
- * 1) Fast Wi-Fi/Cell/cached lock (< 1s indoors)
- * 2) High-accuracy GPS fallback if fast lock times out
- * Protected by hard JS watchdog timers so iOS Safari never hangs silently.
+ * Reliable GPS lookup for iOS Safari / PWA:
+ * 1) Fast watchPosition (Wi-Fi/Cell/cached lock, absorbs transient cold errors)
+ * 2) High-accuracy watchPosition fallback if fast lock times out
  */
-async function getCurrentPositionSafe() {
+async function getCurrentPositionSafe({ allowCached = false } = {}) {
   if (!navigator.geolocation) {
     throw { code: -1, message: '此瀏覽器不支援 GPS 定位' };
   }
   if (!window.isSecureContext) {
     throw { code: -2, message: 'GPS 定位需要 HTTPS 網址（請使用 GitHub Pages 網址開啟）' };
   }
+  if (allowCached) {
+    const fresh = getFreshGpsFix(120000);
+    if (fresh) {
+      return { coords: { latitude: fresh.lat, longitude: fresh.lng } };
+    }
+  }
   try {
-    return await queryPositionOnce(
-      { enableHighAccuracy: false, timeout: 5500, maximumAge: 60000 },
-      6500
+    return await watchForFirstPosition(
+      { enableHighAccuracy: false, timeout: 7000, maximumAge: 60000 },
+      7500
     );
   } catch (err) {
-    // If permission explicitly denied, do not retry
     if (err && err.code === 1) throw err;
-    // Fallback: try high accuracy / older cache
-    return await queryPositionOnce(
+    return await watchForFirstPosition(
       { enableHighAccuracy: true, timeout: 9000, maximumAge: 300000 },
-      10000
+      9500
     );
   }
 }
@@ -1686,7 +1746,7 @@ function renderPlannerEmpty() {
 
 function updatePlannerGpsUi() {
   els.btnPlannerGps.classList.toggle('active', state.plannerUseGps);
-  els.btnPlannerGps.textContent = state.plannerUseGps ? '📍 已用 GPS（點此改手動）' : '📍 用 GPS 定位';
+  els.btnPlannerGps.textContent = state.plannerUseGps ? '📍 已用 GPS（更新）' : '📍 用 GPS 定位';
 }
 
 function renderSuggestDropdown(listEl, items, role) {
@@ -1753,6 +1813,7 @@ function renderPlannerResults(origin, dest, resultObj) {
       : allPlans;
 
   const filterBarHtml = `
+    <div class="info-banner" style="margin-bottom:4px;">由「<strong>${esc(origin.name)}</strong>」前往「<strong>${esc(dest.name)}</strong>」</div>
     <div class="filter-row" id="planner-mode-filters" style="padding-top:0;margin-bottom:2px;">
       <button type="button" class="filter-pill ${mode === 'TOP3' ? 'active' : ''}" data-plan-filter="TOP3">⭐ 最佳 ${top3.length} 條</button>
       <button type="button" class="filter-pill ${mode === 'FEWEST_XFER' ? 'active' : ''}" data-plan-filter="FEWEST_XFER">🔀 最少轉車</button>
@@ -1866,9 +1927,19 @@ function renderPlannerResults(origin, dest, resultObj) {
   els.plannerResults.innerHTML = filterBarHtml + cardsHtml;
 }
 
+let origSuggestTimer = null;
+let destSuggestTimer = null;
+let origSuggestSeq = 0;
+let destSuggestSeq = 0;
+
 async function runRoutePlanner() {
-  const origText = els.plannerOriginInput.value.trim();
-  const destText = els.plannerDestInput.value.trim();
+  clearTimeout(origSuggestTimer);
+  clearTimeout(destSuggestTimer);
+  origSuggestSeq += 1;
+  destSuggestSeq += 1;
+
+  const origText = els.plannerOriginInput.value.replace(/^📍\s*/, '').trim();
+  const destText = els.plannerDestInput.value.replace(/^📍\s*/, '').trim();
 
   if (!state.plannerUseGps && !origText) {
     showToast('請輸入出發地點，或按「📍 用 GPS 定位」');
@@ -1881,6 +1952,7 @@ async function runRoutePlanner() {
     return;
   }
 
+  document.activeElement?.blur?.();
   els.plannerOriginSuggest.classList.add('hidden');
   els.plannerDestSuggest.classList.add('hidden');
   state.plannerLoading = true;
@@ -1891,33 +1963,58 @@ async function runRoutePlanner() {
   els.plannerResults.innerHTML = '<div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>';
 
   try {
+    // Resolve Origin and Destination in parallel if user typed manually without picking dropdown
+    const needOriginLookup =
+      !state.plannerUseGps &&
+      (!state.plannerOrigin || state.plannerOrigin.name.trim() !== origText);
+    const needDestLookup =
+      !state.plannerDest || state.plannerDest.name.trim() !== destText;
+
+    const [origHits, destHits] = await Promise.all([
+      needOriginLookup ? searchHkPlaces(origText) : Promise.resolve(null),
+      needDestLookup ? searchHkPlaces(destText) : Promise.resolve(null),
+    ]);
+
     let origin = state.plannerOrigin;
-    if (!origin || (!state.plannerUseGps && origin.name !== origText)) {
-      const hits = await searchHkPlaces(origText);
-      if (!hits.length) {
+    if (needOriginLookup) {
+      if (!origHits || !origHits.length) {
         throw new Error(`搵唔到出發地點「${origText}」，請試輸入較完整嘅香港大廈、商場、街名或港鐵站名`);
       }
-      origin = hits[0];
+      origin = origHits[0];
       state.plannerOrigin = origin;
       els.plannerOriginInput.value = origin.name;
       els.plannerOriginClear.classList.remove('hidden');
     }
 
     let dest = state.plannerDest;
-    if (!dest || dest.name !== destText) {
-      const hits = await searchHkPlaces(destText);
-      if (!hits.length) {
+    if (needDestLookup) {
+      if (!destHits || !destHits.length) {
         throw new Error(`搵唔到目的地「${destText}」，請試輸入較完整嘅香港大廈、商場、街名或港鐵站名`);
       }
-      dest = hits[0];
+      dest = destHits[0];
       state.plannerDest = dest;
       els.plannerDestInput.value = dest.name;
       els.plannerDestClear.classList.remove('hidden');
     }
 
-    const resultObj = await planTop3Routes(origin, dest, (msg) => {
+    let resultObj = await planTop3Routes(origin, dest, (msg) => {
       els.plannerStatus.textContent = msg;
     });
+
+    // Smart fallback: if top geocoded origin had 0 routes and a 2nd place match exists (e.g. urban center vs remote lot), try it!
+    if ((!resultObj.allPlans || resultObj.allPlans.length === 0) && origHits && origHits.length > 1) {
+      const altOrigin = origHits[1];
+      const altRes = await planTop3Routes(altOrigin, dest, (msg) => {
+        els.plannerStatus.textContent = msg;
+      });
+      if (altRes.allPlans && altRes.allPlans.length > 0) {
+        origin = altOrigin;
+        state.plannerOrigin = altOrigin;
+        els.plannerOriginInput.value = altOrigin.name;
+        resultObj = altRes;
+      }
+    }
+
     state.plannerModeFilter = 'TOP3';
     state.plannerPlans = resultObj;
     renderPlannerResults(origin, dest, resultObj);
@@ -2274,9 +2371,6 @@ function bindEvents() {
   });
 
   // Point-to-Point Route Planner interactions
-  let origSuggestTimer = null;
-  let destSuggestTimer = null;
-
   els.plannerOriginInput.addEventListener('input', (e) => {
     const val = e.target.value;
     if (state.plannerUseGps) {
@@ -2286,13 +2380,14 @@ function bindEvents() {
     state.plannerOrigin = null;
     els.plannerOriginClear.classList.toggle('hidden', !val);
     clearTimeout(origSuggestTimer);
+    const reqSeq = ++origSuggestSeq;
     if (!val.trim()) {
       els.plannerOriginSuggest.classList.add('hidden');
       return;
     }
     origSuggestTimer = setTimeout(async () => {
       const hits = await searchHkPlaces(val);
-      if (els.plannerOriginInput.value !== val) return;
+      if (reqSeq !== origSuggestSeq || els.plannerOriginInput.value !== val || state.plannerLoading) return;
       state.plannerOriginSuggests = hits;
       renderSuggestDropdown(els.plannerOriginSuggest, hits, 'origin');
     }, 280);
@@ -2303,19 +2398,22 @@ function bindEvents() {
     state.plannerDest = null;
     els.plannerDestClear.classList.toggle('hidden', !val);
     clearTimeout(destSuggestTimer);
+    const reqSeq = ++destSuggestSeq;
     if (!val.trim()) {
       els.plannerDestSuggest.classList.add('hidden');
       return;
     }
     destSuggestTimer = setTimeout(async () => {
       const hits = await searchHkPlaces(val);
-      if (els.plannerDestInput.value !== val) return;
+      if (reqSeq !== destSuggestSeq || els.plannerDestInput.value !== val || state.plannerLoading) return;
       state.plannerDestSuggests = hits;
       renderSuggestDropdown(els.plannerDestSuggest, hits, 'dest');
     }, 280);
   });
 
   els.plannerOriginClear.addEventListener('click', () => {
+    clearTimeout(origSuggestTimer);
+    origSuggestSeq += 1;
     state.plannerUseGps = false;
     state.plannerOrigin = null;
     updatePlannerGpsUi();
@@ -2326,6 +2424,8 @@ function bindEvents() {
   });
 
   els.plannerDestClear.addEventListener('click', () => {
+    clearTimeout(destSuggestTimer);
+    destSuggestSeq += 1;
     state.plannerDest = null;
     els.plannerDestInput.value = '';
     els.plannerDestClear.classList.add('hidden');
@@ -2336,11 +2436,14 @@ function bindEvents() {
   const handleSuggestPick = (e) => {
     const btn = e.target.closest('[data-pick-role]');
     if (!btn) return;
+    e.preventDefault();
     const role = btn.dataset.pickRole;
     const idx = Number(btn.dataset.pickIdx);
     if (role === 'origin') {
       const p = state.plannerOriginSuggests[idx];
       if (!p) return;
+      clearTimeout(origSuggestTimer);
+      origSuggestSeq += 1;
       state.plannerUseGps = false;
       updatePlannerGpsUi();
       state.plannerOrigin = p;
@@ -2350,24 +2453,56 @@ function bindEvents() {
     } else {
       const p = state.plannerDestSuggests[idx];
       if (!p) return;
+      clearTimeout(destSuggestTimer);
+      destSuggestSeq += 1;
       state.plannerDest = p;
       els.plannerDestInput.value = p.name;
       els.plannerDestClear.classList.remove('hidden');
       els.plannerDestSuggest.classList.add('hidden');
     }
   };
+  // Prevent iOS keyboard blur from swallowing the first tap on suggestions
+  els.plannerOriginSuggest.addEventListener('pointerdown', handleSuggestPick);
+  els.plannerDestSuggest.addEventListener('pointerdown', handleSuggestPick);
   els.plannerOriginSuggest.addEventListener('click', handleSuggestPick);
   els.plannerDestSuggest.addEventListener('click', handleSuggestPick);
 
-  els.btnPlannerGps.addEventListener('click', async () => {
-    if (state.plannerUseGps) {
-      state.plannerUseGps = false;
-      state.plannerOrigin = null;
+  let plannerGpsSeq = 0;
+  const triggerPlannerGps = async (e) => {
+    if (e) e.preventDefault();
+    if (els.btnPlannerGps.disabled) return;
+    document.activeElement?.blur?.();
+    clearTimeout(origSuggestTimer);
+    origSuggestSeq += 1;
+    els.plannerOriginSuggest.classList.add('hidden');
+
+    const reqId = ++plannerGpsSeq;
+
+    // Instant 1-tap fill if we already have a fresh GPS fix (< 2 min old from Home or earlier!)
+    const fresh = getFreshGpsFix(120000);
+    if (fresh) {
+      state.plannerUseGps = true;
+      state.plannerOrigin = {
+        name: '目前位置（GPS）',
+        lat: fresh.lat,
+        lng: fresh.lng,
+      };
+      els.plannerOriginInput.value = '📍 目前位置（GPS）';
+      els.plannerOriginClear.classList.remove('hidden');
       updatePlannerGpsUi();
-      els.plannerOriginInput.value = '';
-      els.plannerOriginClear.classList.add('hidden');
-      els.plannerOriginInput.focus();
-      showToast('已切換為手動輸入出發地點');
+      showToast('已即時套用 GPS 目前位置');
+      // Quietly refresh GPS in background for higher precision
+      getCurrentPositionSafe({ allowCached: false })
+        .then((pos) => {
+          if (reqId === plannerGpsSeq && state.plannerUseGps) {
+            state.plannerOrigin = {
+              name: '目前位置（GPS）',
+              lat: pos.coords.latitude,
+              lng: pos.coords.longitude,
+            };
+          }
+        })
+        .catch(() => {});
       return;
     }
 
@@ -2375,7 +2510,8 @@ function bindEvents() {
     els.btnPlannerGps.textContent = '定位中...';
     showToast('📍 正在取得你嘅現在位置...');
     try {
-      const pos = await getCurrentPositionSafe();
+      const pos = await getCurrentPositionSafe({ allowCached: false });
+      if (reqId !== plannerGpsSeq) return;
       state.plannerUseGps = true;
       state.plannerOrigin = {
         name: '目前位置（GPS）',
@@ -2387,12 +2523,16 @@ function bindEvents() {
       els.plannerOriginSuggest.classList.add('hidden');
       showToast('已用 GPS 鎖定出發地點');
     } catch (err) {
+      if (reqId !== plannerGpsSeq) return;
       showToast(formatGeoError(err));
     } finally {
-      els.btnPlannerGps.disabled = false;
-      updatePlannerGpsUi();
+      if (reqId === plannerGpsSeq) {
+        els.btnPlannerGps.disabled = false;
+        updatePlannerGpsUi();
+      }
     }
-  });
+  };
+  els.btnPlannerGps.addEventListener('click', triggerPlannerGps);
 
   els.btnPlannerSwap.addEventListener('click', () => {
     const oldOrig = state.plannerOrigin;
