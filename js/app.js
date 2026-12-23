@@ -1,4 +1,4 @@
-import { MTR_LINES, MTR_LINE_MAP, MTR_STATIONS, getStationName, getStationEn } from './mtr-data.js?v=20';
+import { MTR_LINES, MTR_LINE_MAP, MTR_STATIONS, getStationName, getStationEn } from './mtr-data.js?v=21';
 import {
   loadAllBusRoutes,
   fetchGmbRouteDirections,
@@ -12,13 +12,13 @@ import {
   fetchMtrBusNearbyStopEta,
   findNearbyStops,
   fetchMtrSchedule,
-} from './api.js?v=20';
+} from './api.js?v=21';
 import {
   searchHkPlaces,
   planTop3Routes,
   getMtrLineInfo,
   getMtrStationZh,
-} from './planner.js?v=20';
+} from './planner.js?v=21';
 import {
   getBookmarks,
   makeBookmarkId,
@@ -31,7 +31,7 @@ import {
   importBookmarksJson,
   getSavedTheme,
   saveTheme,
-} from './storage.js?v=20';
+} from './storage.js?v=21';
 
 // App State
 const state = {
@@ -161,7 +161,12 @@ function esc(str) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function ownGet(obj, key) {
+  return obj && key != null && Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
 }
 
 let toastTimer = null;
@@ -375,8 +380,9 @@ function renderBookmarks() {
   els.bookmarksList.innerHTML = list
     .map((bm, index) => {
       const entry = state.bookmarkEtaMap.get(bm.id);
-      const bmLat = bm.kind === 'mtr' ? MTR_STATIONS[bm.sta]?.lat : bm.lat;
-      const bmLng = bm.kind === 'mtr' ? MTR_STATIONS[bm.sta]?.lng : bm.lng;
+      const bmSta = bm.kind === 'mtr' ? ownGet(MTR_STATIONS, bm.sta) : null;
+      const bmLat = bm.kind === 'mtr' ? bmSta?.lat : bm.lat;
+      const bmLng = bm.kind === 'mtr' ? bmSta?.lng : bm.lng;
       const bmName = bm.kind === 'mtr' ? `${getStationName(bm.sta)}港鐵站` : bm.stopNameZh;
       const bmMapsUrl = buildGoogleMapsUrl({ lat: bmLat, lng: bmLng, nameZh: bmName });
       const controls = `
@@ -390,7 +396,7 @@ function renderBookmarks() {
       `;
 
       if (bm.kind === 'mtr') {
-        const lineInfo = MTR_LINE_MAP[bm.line] || { nameZh: bm.line, color: '#64748b', upLabel: '上行', downLabel: '下行' };
+        const lineInfo = ownGet(MTR_LINE_MAP, bm.line) || { nameZh: bm.line, color: '#64748b', upLabel: '上行', downLabel: '下行' };
         let bodyHtml = '<div class="eta-empty">載入實時列車班次中...</div>';
         if (entry?.error) {
           bodyHtml = `<div class="eta-empty">載入失敗（${esc(entry.error)}）</div>`;
@@ -1409,7 +1415,7 @@ function renderRouteStops() {
       return `
         <div class="stop-card ${expanded ? 'expanded' : ''} ${isNearest ? 'nearest' : ''}" data-stop-key="${esc(sKey)}">
           <div class="stop-row" data-toggle-stop="${esc(sKey)}">
-            <span class="stop-seq">${stop.seq}</span>
+            <span class="stop-seq">${esc(stop.seq)}</span>
             <div class="stop-name-wrap">
               <div class="stop-name">
                 ${esc(stop.nameZh)}

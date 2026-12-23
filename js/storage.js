@@ -91,20 +91,107 @@ export function exportBookmarksJson() {
   return JSON.stringify(getBookmarks(), null, 2);
 }
 
+const VALID_BUS_OPERATORS = new Set(['KMB', 'CTB', 'NLB', 'GMB', 'MTRB']);
+const MAX_IMPORT_BYTES = 200 * 1024;
+const MAX_BOOKMARKS = 200;
+
+function cleanStr(val, maxLen = 120) {
+  if (val == null) return '';
+  return String(val).trim().slice(0, maxLen);
+}
+
+function cleanOptCoord(val, min, max) {
+  if (val == null || val === '') return undefined;
+  const n = Number(val);
+  return Number.isFinite(n) && n >= min && n <= max ? n : undefined;
+}
+
+function sanitizeBookmarkRecord(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+  const kind = item.kind === 'mtr' ? 'mtr' : item.kind === 'bus' ? 'bus' : null;
+  if (!kind) return null;
+
+  const createdAt = Number.isFinite(Number(item.createdAt)) ? Number(item.createdAt) : Date.now();
+  const note = cleanStr(item.note, 60);
+
+  if (kind === 'mtr') {
+    const line = cleanStr(item.line, 12);
+    const sta = cleanStr(item.sta, 12);
+    if (!line || !sta) return null;
+    const rec = { kind: 'mtr', line, sta, createdAt };
+    if (note) rec.note = note;
+    rec.id = makeBookmarkId(rec);
+    return rec;
+  }
+
+  const operator = cleanStr(item.operator, 10);
+  const route = cleanStr(item.route, 24);
+  const stopId = cleanStr(item.stopId, 48);
+  if (!VALID_BUS_OPERATORS.has(operator) || !route || !stopId) return null;
+
+  const rec = {
+    kind: 'bus',
+    operator,
+    operatorLabel: cleanStr(item.operatorLabel, 24) || operator,
+    route,
+    bound: cleanStr(item.bound, 12),
+    serviceType: cleanStr(item.serviceType, 12),
+    origZh: cleanStr(item.origZh, 80),
+    destZh: cleanStr(item.destZh, 80),
+    stopId,
+    stopNameZh: cleanStr(item.stopNameZh, 100),
+    createdAt,
+  };
+  if (item.routeId != null && item.routeId !== '') rec.routeId = cleanStr(item.routeId, 32);
+  if (item.routeSeq != null && item.routeSeq !== '') rec.routeSeq = cleanStr(item.routeSeq, 12);
+  if (item.seq != null && item.seq !== '') rec.seq = cleanStr(item.seq, 12);
+  const poleCode = cleanStr(item.poleCode, 24);
+  if (poleCode) rec.poleCode = poleCode;
+  const lat = cleanOptCoord(item.lat, -90, 90);
+  const lng = cleanOptCoord(item.lng, -180, 180);
+  if (lat !== undefined && lng !== undefined) {
+    rec.lat = lat;
+    rec.lng = lng;
+  }
+  if (note) rec.note = note;
+  rec.id = makeBookmarkId(rec);
+  return rec;
+}
+
 export function importBookmarksJson(text) {
+  if (typeof text !== 'string' || text.length > MAX_IMPORT_BYTES) {
+    throw new Error('匯入內容過大或格式不正確（上限 200 KB）');
+  }
   const parsed = JSON.parse(text);
   if (!Array.isArray(parsed)) {
     throw new Error('格式不正確，需要 JSON 陣列');
   }
-  const valid = parsed.filter((item) => item && typeof item === 'object' && item.id && (item.kind === 'mtr' || item.kind === 'bus'));
+  const seen = new Set();
+  const valid = [];
+  for (const raw of parsed) {
+    if (valid.length >= MAX_BOOKMARKS) break;
+    const clean = sanitizeBookmarkRecord(raw);
+    if (clean && !seen.has(clean.id)) {
+      seen.add(clean.id);
+      valid.push(clean);
+    }
+  }
   saveBookmarks(valid);
   return valid;
 }
 
 export function getSavedTheme() {
-  return localStorage.getItem(THEME_KEY);
+  try {
+    return localStorage.getItem(THEME_KEY);
+  } catch {
+    return null;
+  }
 }
 
 export function saveTheme(theme) {
-  localStorage.setItem(THEME_KEY, theme);
+  try {
+    localStorage.setItem(THEME_KEY, theme);
+  } catch {
+    // Ignore storage quota or private mode errors
+  }
 }

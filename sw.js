@@ -1,17 +1,17 @@
-const CACHE_NAME = 'hk-transit-shell-v20';
+const CACHE_NAME = 'hk-transit-shell-v21';
 const SHELL_ASSETS = [
   './',
   './index.html',
-  './styles.css?v=20',
+  './styles.css?v=21',
   './manifest.webmanifest',
   './icon.svg',
-  './js/mtr-data.js?v=20',
-  './js/mtr-bus-data.js?v=20',
-  './js/ctb-nlb-data.js?v=20',
-  './js/api.js?v=20',
-  './js/planner.js?v=20',
-  './js/storage.js?v=20',
-  './js/app.js?v=20',
+  './js/mtr-data.js?v=21',
+  './js/mtr-bus-data.js?v=21',
+  './js/ctb-nlb-data.js?v=21',
+  './js/api.js?v=21',
+  './js/planner.js?v=21',
+  './js/storage.js?v=21',
+  './js/app.js?v=21',
 ];
 
 self.addEventListener('install', (event) => {
@@ -29,20 +29,16 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
-  // Always fetch live transit APIs directly from network
-  if (
-    url.hostname.endsWith('gov.hk') ||
-    url.hostname.endsWith('kmb.hk') ||
-    url.hostname.endsWith('komoot.io') ||
-    url.hostname.endsWith('openstreetmap.org')
-  ) {
+  // Strictly cache same-origin app shell assets only; never intercept or cache cross-origin APIs
+  if (url.origin !== self.location.origin) {
     return;
   }
   event.respondWith(
     fetch(event.request, { cache: 'no-cache' })
       .then((res) => {
-        if (event.request.method === 'GET' && res.ok) {
+        if (res.ok && res.type === 'basic') {
           const clone = res.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
         }

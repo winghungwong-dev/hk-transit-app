@@ -7,8 +7,8 @@
 // - MTR Bus:   https://rt.data.gov.hk/v1/transport/mtr/bus/getSchedule
 // - MTR:       https://rt.data.gov.hk/v1/transport/mtr/getSchedule.php
 
-import { MTR_STATIONS, MTR_STATION_LINES } from './mtr-data.js?v=20';
-import { MTR_BUS_ROUTES } from './mtr-bus-data.js?v=20';
+import { MTR_STATIONS, MTR_STATION_LINES } from './mtr-data.js?v=21';
+import { MTR_BUS_ROUTES } from './mtr-bus-data.js?v=21';
 
 const KMB_BASE = 'https://data.etabus.gov.hk/v1/transport/kmb';
 const KMB_WEB_BASE = 'https://search.kmb.hk/KMBWebSite/Function/FunctionRequest.ashx';
